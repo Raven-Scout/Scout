@@ -552,7 +552,7 @@
    "articulation_frac": 0.08264462809917356,
    "biconnected_frac": 0.8966942148760331,
    "leaf_frac": 0.1,
-   "fiedler": 0.23535473502873522,
+   "fiedler": 0.23535473502873544,
    "paths": {
     "mean": 2.4379668049792533,
     "p90": 3.0,
@@ -609,7 +609,7 @@
    "articulation_frac": 0.07874015748031496,
    "biconnected_frac": 0.9015748031496063,
    "leaf_frac": 0.09578544061302682,
-   "fiedler": 0.2224451123391935,
+   "fiedler": 0.222445112339193,
    "paths": {
     "mean": 2.4312648221343873,
     "p90": 3.0,
@@ -666,7 +666,7 @@
    "articulation_frac": 0.07954545454545454,
    "biconnected_frac": 0.9015151515151515,
    "leaf_frac": 0.0959409594095941,
-   "fiedler": 0.22614340196598892,
+   "fiedler": 0.22614340196598498,
    "paths": {
     "mean": 2.4107034220532317,
     "p90": 3.0,
@@ -723,7 +723,7 @@
    "articulation_frac": 0.0708955223880597,
    "biconnected_frac": 0.9104477611940298,
    "leaf_frac": 0.08727272727272728,
-   "fiedler": 0.23160494616622707,
+   "fiedler": 0.23160494616622884,
    "paths": {
     "mean": 2.4018726591760298,
     "p90": 3.0,
@@ -780,7 +780,7 @@
    "articulation_frac": 0.06909090909090909,
    "biconnected_frac": 0.9127272727272727,
    "leaf_frac": 0.0851063829787234,
-   "fiedler": 0.23198852595267372,
+   "fiedler": 0.2319885259526746,
    "paths": {
     "mean": 2.3960036496350363,
     "p90": 3.0,
@@ -837,7 +837,7 @@
    "articulation_frac": 0.0673758865248227,
    "biconnected_frac": 0.9148936170212766,
    "leaf_frac": 0.08304498269896193,
-   "fiedler": 0.23324893570928862,
+   "fiedler": 0.2332489357092899,
    "paths": {
     "mean": 2.385462633451957,
     "p90": 3.0,
@@ -894,7 +894,7 @@
    "articulation_frac": 0.06622516556291391,
    "biconnected_frac": 0.9172185430463576,
    "leaf_frac": 0.07418397626112759,
-   "fiedler": 0.20915488872941607,
+   "fiedler": 0.20915488872942012,
    "paths": {
     "mean": 2.4069601328903656,
     "p90": 3.0,
@@ -951,7 +951,7 @@
    "articulation_frac": 0.06451612903225806,
    "biconnected_frac": 0.9193548387096774,
    "leaf_frac": 0.07246376811594203,
-   "fiedler": 0.21955405364283243,
+   "fiedler": 0.21955405364283176,
    "paths": {
     "mean": 2.3904045307443367,
     "p90": 3.0,
@@ -1008,7 +1008,7 @@
    "articulation_frac": 0.0572289156626506,
    "biconnected_frac": 0.927710843373494,
    "leaf_frac": 0.0653950953678474,
-   "fiedler": 0.23079116264323396,
+   "fiedler": 0.23079116264323352,
    "paths": {
     "mean": 2.3776283987915408,
     "p90": 3.0,
@@ -1122,7 +1122,7 @@
    "articulation_frac": 0.06133333333333333,
    "biconnected_frac": 0.92,
    "leaf_frac": 0.07317073170731707,
-   "fiedler": 0.24217075479095884,
+   "fiedler": 0.24217075479096073,
    "paths": {
     "mean": 2.3661363636363637,
     "p90": 3.0,
@@ -1236,7 +1236,7 @@
    "articulation_frac": 0.03667481662591687,
    "biconnected_frac": 0.941320293398533,
    "leaf_frac": 0.05454545454545454,
-   "fiedler": 0.27201405473320206,
+   "fiedler": 0.27201405473320106,
    "paths": {
     "mean": 2.315808823529412,
     "p90": 3.0,
@@ -1293,7 +1293,7 @@
    "articulation_frac": 0.036057692307692304,
    "biconnected_frac": 0.9423076923076923,
    "leaf_frac": 0.053691275167785234,
-   "fiedler": 0.2692609777485657,
+   "fiedler": 0.26926097774856617,
    "paths": {
     "mean": 2.298409638554217,
     "p90": 3.0,
@@ -1350,7 +1350,7 @@
    "articulation_frac": 0.03456221198156682,
    "biconnected_frac": 0.9447004608294931,
    "leaf_frac": 0.05161290322580645,
-   "fiedler": 0.27911431950737353,
+   "fiedler": 0.27911431950737364,
    "paths": {
     "mean": 2.3074249422632795,
     "p90": 3.0,
@@ -1407,7 +1407,7 @@
    "articulation_frac": 0.019858156028368795,
    "biconnected_frac": 0.8581560283687943,
    "leaf_frac": 0.1358695652173913,
-   "fiedler": 0.30127099999406726,
+   "fiedler": 0.30127099999406537,
    "paths": {
     "mean": 2.449872159090909,
     "p90": 3.0,
@@ -1418,7 +1418,7 @@
     "n": 276,
     "giant_frac": 0.8695652173913043,
     "isolates": 36,
-    "mean_path": 2.6856485355648534
+    "mean_path": 2.693451882845188
    },
    "no_top10_giant_frac": 0.8236914600550964,
    "date": "2026-10-05"
@@ -1464,7 +1464,7 @@
    "articulation_frac": 0.017321016166281754,
    "biconnected_frac": 0.8810623556581986,
    "leaf_frac": 0.11495535714285714,
-   "fiedler": 0.2802988162411076,
+   "fiedler": 0.2802988162411065,
    "paths": {
     "mean": 2.4904739884393066,
     "p90": 3.0,
@@ -1475,7 +1475,7 @@
     "n": 413,
     "giant_frac": 0.9176755447941889,
     "isolates": 34,
-    "mean_path": 2.6376984126984127
+    "mean_path": 2.7049603174603174
    },
    "no_top10_giant_frac": 0.8498871331828443,
    "date": "2026-10-12"
@@ -1521,7 +1521,7 @@
    "articulation_frac": 0.016181229773462782,
    "biconnected_frac": 0.8856526429341963,
    "leaf_frac": 0.1108786610878661,
-   "fiedler": 0.2586351459668633,
+   "fiedler": 0.25863514596686327,
    "paths": {
     "mean": 2.5160313174946003,
     "p90": 3.0,
@@ -1532,7 +1532,7 @@
     "n": 447,
     "giant_frac": 0.9261744966442953,
     "isolates": 33,
-    "mean_path": 2.6851573849878934
+    "mean_path": 2.6870338983050845
    },
    "no_top10_giant_frac": 0.8583509513742071,
    "date": "2026-10-19"
@@ -1578,7 +1578,7 @@
    "articulation_frac": 0.015321756894790603,
    "biconnected_frac": 0.8886618998978549,
    "leaf_frac": 0.10813492063492064,
-   "fiedler": 0.22789224750813852,
+   "fiedler": 0.22789224750813808,
    "paths": {
     "mean": 2.52189672801636,
     "p90": 3.0,
@@ -1589,7 +1589,7 @@
     "n": 485,
     "giant_frac": 0.931958762886598,
     "isolates": 33,
-    "mean_path": 2.678059866962306
+    "mean_path": 2.7081042128603103
    },
    "no_top10_giant_frac": 0.8627254509018036,
    "date": "2026-10-26"
@@ -1635,7 +1635,7 @@
    "articulation_frac": 0.008718395815170008,
    "biconnected_frac": 0.9171752397558849,
    "leaf_frac": 0.08078231292517007,
-   "fiedler": 0.19046286448517857,
+   "fiedler": 0.19046286448517746,
    "paths": {
     "mean": 2.594013961605585,
     "p90": 3.0,
@@ -1646,7 +1646,7 @@
     "n": 524,
     "giant_frac": 0.9446564885496184,
     "isolates": 29,
-    "mean_path": 2.7678643724696355
+    "mean_path": 2.7851518218623483
    },
    "no_top10_giant_frac": 0.888507718696398,
    "date": "2026-11-02"
@@ -1692,7 +1692,7 @@
    "articulation_frac": 0.00975609756097561,
    "biconnected_frac": 0.9211382113821138,
    "leaf_frac": 0.07704527402700556,
-   "fiedler": 0.1824264052642175,
+   "fiedler": 0.18242640526421483,
    "paths": {
     "mean": 2.6156387306753457,
     "p90": 3.0,
@@ -1703,7 +1703,7 @@
     "n": 577,
     "giant_frac": 0.949740034662045,
     "isolates": 29,
-    "mean_path": 2.7720749542961607
+    "mean_path": 2.78808957952468
    },
    "no_top10_giant_frac": 0.8959167333867094,
    "date": "2026-11-09"
@@ -1749,7 +1749,7 @@
    "articulation_frac": 0.007722007722007722,
    "biconnected_frac": 0.9227799227799228,
    "leaf_frac": 0.0702416918429003,
-   "fiedler": 0.1486218021063912,
+   "fiedler": 0.14862180210638973,
    "paths": {
     "mean": 2.6316035548686245,
     "p90": 3.0,
@@ -1760,7 +1760,7 @@
     "n": 628,
     "giant_frac": 0.9538216560509554,
     "isolates": 29,
-    "mean_path": 2.8687792642140466
+    "mean_path": 2.877767558528428
    },
    "no_top10_giant_frac": 0.9025875190258752,
    "date": "2026-11-16"
@@ -1806,7 +1806,7 @@
    "articulation_frac": 0.006939625260235947,
    "biconnected_frac": 0.9306037473976405,
    "leaf_frac": 0.06313645621181263,
-   "fiedler": 0.02762038516858642,
+   "fiedler": 0.027620385168585754,
    "paths": {
     "mean": 2.7490763888888887,
     "p90": 4.0,
@@ -1823,17 +1823,17 @@
    "date": "2026-11-23"
   },
   {
-   "N": 1482,
-   "E": 12831,
-   "density": 0.005845978890507836,
-   "scc_frac": 0.893387314439946,
+   "N": 1511,
+   "E": 13005,
+   "density": 0.00569992242320116,
+   "scc_frac": 0.8874917273328922,
    "pagerank_mass": {
-    "other": 0.06023607601448612,
-    "world": 0.7590008148947135,
-    "self": 0.18076310909080182
+    "other": 0.05894656512173123,
+    "world": 0.7634093039214256,
+    "self": 0.17764413095684264
    },
-   "pagerank_top10_share": 0.16416536106743762,
-   "pagerank_indeg_spearman": 0.8486049088200025,
+   "pagerank_top10_share": 0.1620243713158108,
+   "pagerank_indeg_spearman": 0.850479489866304,
    "kcore_max": 22,
    "kcore_inner_n": 68,
    "kcore_inner_mix": {
@@ -1841,95 +1841,380 @@
     "world": 35,
     "self": 21
    },
-   "betweenness_top10_share": 0.5207401987338055,
+   "betweenness_top10_share": 0.5226159226798424,
    "betweenness_mass": {
-    "other": 0.04876488085696119,
-    "world": 0.4826681028818327,
-    "self": 0.4685670162612084
+    "other": 0.05425546409175176,
+    "world": 0.47172569181820817,
+    "self": 0.47401884409003825
    },
-   "edges_into_top10_share": 0.17036863845374484,
+   "edges_into_top10_share": 0.1690888119953864,
    "edge_mix": {
-    "other>other": 0.017769464577975215,
-    "other>self": 0.01917231704465747,
-    "other>world": 0.0928220715454758,
-    "world>other": 0.018626763307614373,
-    "world>world": 0.4012158054711246,
-    "world>self": 0.026264515626217753,
-    "self>world": 0.24269347673602992,
-    "self>other": 0.02564102564102564,
-    "self>self": 0.1557945600498792
+    "other>other": 0.017531718569780853,
+    "other>self": 0.018915801614763552,
+    "other>world": 0.0915032679738562,
+    "world>other": 0.01837754709727028,
+    "world>world": 0.405920799692426,
+    "world>self": 0.025913110342176086,
+    "self>world": 0.24229142637447135,
+    "self>other": 0.025451749327181854,
+    "self>self": 0.15409457900807383
    },
-   "articulation_points": 10,
-   "articulation_frac": 0.006896551724137931,
-   "biconnected_frac": 0.9310344827586207,
-   "leaf_frac": 0.06275303643724696,
-   "fiedler": 0.033305995443532584,
+   "articulation_points": 11,
+   "articulation_frac": 0.007442489851150203,
+   "biconnected_frac": 0.9303112313937754,
+   "leaf_frac": 0.06353408338848444,
+   "fiedler": 0.038872780242497,
    "paths": {
-    "mean": 2.7523429951690823,
+    "mean": 2.748168584969533,
+    "p90": 3.0,
+    "max_seen": 5
+   },
+   "robust_top5pct": 0.8445993031358885,
+   "world_only": {
+    "n": 804,
+    "giant_frac": 0.9589552238805971,
+    "isolates": 33,
+    "mean_path": 3.201363636363636
+   },
+   "no_top10_giant_frac": 0.9127248500999334,
+   "date": "2026-11-30"
+  },
+  {
+   "N": 1654,
+   "E": 13781,
+   "density": 0.005040485548608627,
+   "scc_frac": 0.8839177750906893,
+   "pagerank_mass": {
+    "other": 0.054449480403677364,
+    "world": 0.7774411219762595,
+    "self": 0.16810939762006216
+   },
+   "pagerank_top10_share": 0.1542475475874922,
+   "pagerank_indeg_spearman": 0.8551282133074676,
+   "kcore_max": 22,
+   "kcore_inner_n": 68,
+   "kcore_inner_mix": {
+    "other": 12,
+    "world": 35,
+    "self": 21
+   },
+   "betweenness_top10_share": 0.5102370005689831,
+   "betweenness_mass": {
+    "other": 0.04897356759280596,
+    "world": 0.5026281964334025,
+    "self": 0.44839823597379114
+   },
+   "edges_into_top10_share": 0.16145417603947465,
+   "edge_mix": {
+    "other>other": 0.01654451781438212,
+    "other>self": 0.017850663957622814,
+    "other>world": 0.0865684638270082,
+    "world>other": 0.017415281909875915,
+    "world>world": 0.430592845221682,
+    "world>self": 0.025397286118569045,
+    "self>world": 0.23350990494158624,
+    "self>other": 0.024236267324577315,
+    "self>self": 0.14788476888469632
+   },
+   "articulation_points": 11,
+   "articulation_frac": 0.006896551724137931,
+   "biconnected_frac": 0.936050156739812,
+   "leaf_frac": 0.05743651753325272,
+   "fiedler": 0.03181313717994931,
+   "paths": {
+    "mean": 2.8270294855708906,
     "p90": 4.0,
     "max_seen": 5
    },
-   "robust_top5pct": 0.8444602272727273,
+   "robust_top5pct": 0.8408656906429026,
    "world_only": {
-    "n": 776,
-    "giant_frac": 0.9587628865979382,
-    "isolates": 32,
-    "mean_path": 3.186978465679677
+    "n": 940,
+    "giant_frac": 0.9372340425531915,
+    "isolates": 59,
+    "mean_path": 3.3143125
    },
-   "no_top10_giant_frac": 0.9116847826086957,
-   "date": "2026-11-24"
+   "no_top10_giant_frac": 0.9045012165450121,
+   "date": "2026-12-07"
+  },
+  {
+   "N": 1736,
+   "E": 14272,
+   "density": 0.004738442741603474,
+   "scc_frac": 0.880184331797235,
+   "pagerank_mass": {
+    "other": 0.05237852840940067,
+    "world": 0.7864124845670621,
+    "self": 0.16120898702354017
+   },
+   "pagerank_top10_share": 0.15362075889124477,
+   "pagerank_indeg_spearman": 0.8459328769694898,
+   "kcore_max": 22,
+   "kcore_inner_n": 68,
+   "kcore_inner_mix": {
+    "other": 12,
+    "world": 35,
+    "self": 21
+   },
+   "betweenness_top10_share": 0.511564006043154,
+   "betweenness_mass": {
+    "other": 0.04557045853111123,
+    "world": 0.5133645861982028,
+    "self": 0.4410649552706846
+   },
+   "edges_into_top10_share": 0.15730100896860988,
+   "edge_mix": {
+    "other>other": 0.015975336322869956,
+    "other>self": 0.017236547085201795,
+    "other>world": 0.08373038116591928,
+    "world>other": 0.016816143497757848,
+    "world>world": 0.4446468609865471,
+    "world>self": 0.024523542600896862,
+    "self>world": 0.22989069506726456,
+    "self>other": 0.023402466367713006,
+    "self>self": 0.1437780269058296
+   },
+   "articulation_points": 13,
+   "articulation_frac": 0.0077937649880095924,
+   "biconnected_frac": 0.9388489208633094,
+   "leaf_frac": 0.054723502304147464,
+   "fiedler": 0.030918478215013166,
+   "paths": {
+    "mean": 2.8521925614877026,
+    "p90": 4.0,
+    "max_seen": 6
+   },
+   "robust_top5pct": 0.8356579745300182,
+   "world_only": {
+    "n": 1014,
+    "giant_frac": 0.9378698224852071,
+    "isolates": 63,
+    "mean_path": 3.3203105263157893
+   },
+   "no_top10_giant_frac": 0.9038238702201622,
+   "date": "2026-12-14"
+  },
+  {
+   "N": 1781,
+   "E": 14465,
+   "density": 0.004562832394375083,
+   "scc_frac": 0.8775968556990454,
+   "pagerank_mass": {
+    "other": 0.051370553801779316,
+    "world": 0.7909068261677604,
+    "self": 0.1577226200304619
+   },
+   "pagerank_top10_share": 0.15217129597850876,
+   "pagerank_indeg_spearman": 0.8414659499790682,
+   "kcore_max": 22,
+   "kcore_inner_n": 69,
+   "kcore_inner_mix": {
+    "other": 12,
+    "world": 36,
+    "self": 21
+   },
+   "betweenness_top10_share": 0.5017987580655783,
+   "betweenness_mass": {
+    "other": 0.043347307153676434,
+    "world": 0.5323455334756233,
+    "self": 0.4243071593707028
+   },
+   "edges_into_top10_share": 0.15575527134462497,
+   "edge_mix": {
+    "other>other": 0.01576218458347736,
+    "other>self": 0.01700656757690978,
+    "other>world": 0.0826132042862081,
+    "world>other": 0.01659177324576564,
+    "world>world": 0.4502592464569651,
+    "world>self": 0.02426546837193225,
+    "self>world": 0.22841341168337367,
+    "self>other": 0.02309021776702385,
+    "self>self": 0.14199792602834427
+   },
+   "articulation_points": 16,
+   "articulation_frac": 0.00935672514619883,
+   "biconnected_frac": 0.9228070175438596,
+   "leaf_frac": 0.055025266704098824,
+   "fiedler": 0.027631615178267035,
+   "paths": {
+    "mean": 2.8855646576945584,
+    "p90": 4.0,
+    "max_seen": 6
+   },
+   "robust_top5pct": 0.8351063829787234,
+   "world_only": {
+    "n": 1058,
+    "giant_frac": 0.9376181474480151,
+    "isolates": 66,
+    "mean_path": 3.3540766902119072
+   },
+   "no_top10_giant_frac": 0.9045736871823828,
+   "date": "2026-12-21"
+  },
+  {
+   "N": 1804,
+   "E": 14567,
+   "density": 0.0044785544663796355,
+   "scc_frac": 0.8664079822616408,
+   "pagerank_mass": {
+    "other": 0.05064329512464659,
+    "world": 0.7938614784420209,
+    "self": 0.15549522643332955
+   },
+   "pagerank_top10_share": 0.15029617369559262,
+   "pagerank_indeg_spearman": 0.8383771722635815,
+   "kcore_max": 22,
+   "kcore_inner_n": 69,
+   "kcore_inner_mix": {
+    "other": 12,
+    "world": 36,
+    "self": 21
+   },
+   "betweenness_top10_share": 0.5013314958901836,
+   "betweenness_mass": {
+    "other": 0.042195420199007655,
+    "world": 0.5401352204136056,
+    "self": 0.4176693593873878
+   },
+   "edges_into_top10_share": 0.15466465298276927,
+   "edge_mix": {
+    "other>other": 0.01565181574792339,
+    "other>self": 0.01688748541223313,
+    "other>world": 0.08203473604723004,
+    "world>other": 0.01647559552412988,
+    "world>world": 0.4541086016338299,
+    "world>self": 0.024095558454039954,
+    "self>world": 0.2268140317155214,
+    "self>other": 0.022928537104414087,
+    "self>self": 0.14100363836067825
+   },
+   "articulation_points": 17,
+   "articulation_frac": 0.009809578765147143,
+   "biconnected_frac": 0.9105597230236584,
+   "leaf_frac": 0.05432372505543237,
+   "fiedler": 0.019211186968801797,
+   "paths": {
+    "mean": 2.9157476905311777,
+    "p90": 4.0,
+    "max_seen": 6
+   },
+   "robust_top5pct": 0.8366394399066511,
+   "world_only": {
+    "n": 1081,
+    "giant_frac": 0.938945420906568,
+    "isolates": 66,
+    "mean_path": 3.4024260355029585
+   },
+   "no_top10_giant_frac": 0.9057971014492754,
+   "date": "2026-12-30"
+  },
+  {
+   "N": 1805,
+   "E": 14570,
+   "density": 0.004474513392829723,
+   "scc_frac": 0.8659279778393352,
+   "pagerank_mass": {
+    "other": 0.05061208331496845,
+    "world": 0.7939885406768338,
+    "self": 0.1553993760081962
+   },
+   "pagerank_top10_share": 0.1502073533491258,
+   "pagerank_indeg_spearman": 0.8381749059799476,
+   "kcore_max": 22,
+   "kcore_inner_n": 69,
+   "kcore_inner_mix": {
+    "other": 12,
+    "world": 36,
+    "self": 21
+   },
+   "betweenness_top10_share": 0.5012011805060032,
+   "betweenness_mass": {
+    "other": 0.042146339914919125,
+    "world": 0.5405337109521459,
+    "self": 0.41731994913293236
+   },
+   "edges_into_top10_share": 0.15463280713795471,
+   "edge_mix": {
+    "other>other": 0.01564859299931366,
+    "other>self": 0.016884008236101578,
+    "other>world": 0.08201784488675361,
+    "world>other": 0.016472203157172273,
+    "world>world": 0.4542210020590254,
+    "world>self": 0.024090597117364446,
+    "self>world": 0.22676733013040495,
+    "self>other": 0.02292381606039808,
+    "self>self": 0.14097460535346604
+   },
+   "articulation_points": 17,
+   "articulation_frac": 0.00980392156862745,
+   "biconnected_frac": 0.9100346020761245,
+   "leaf_frac": 0.054293628808864264,
+   "fiedler": 0.01869361330152495,
+   "paths": {
+    "mean": 2.917207155222158,
+    "p90": 4.0,
+    "max_seen": 6
+   },
+   "robust_top5pct": 0.8367346938775511,
+   "world_only": {
+    "n": 1082,
+    "giant_frac": 0.9390018484288355,
+    "isolates": 66,
+    "mean_path": 3.4011576354679804
+   },
+   "no_top10_giant_frac": 0.905849582172702,
+   "date": "2026-12-31"
   }
  ],
  "final": {
-  "diameter_exact": 5,
-  "eff_diameter_p90": 3.0,
-  "mean_path_exact": 2.7188282049451464,
+  "diameter_exact": 7,
+  "eff_diameter_p90": 4.0,
+  "mean_path_exact": 2.9251299990482598,
   "tail_in": {
    "xmin": 6,
-   "alpha": 2.1469405020600782,
-   "ks": 0.016010237051594434,
-   "n_tail": 487,
-   "n": 1438,
-   "llr_vs_lognormal": -0.4779320188891756,
-   "vuong_z": -0.7071860581965174,
-   "vuong_p": 0.479450861379103,
-   "max": 333,
+   "alpha": 2.2099733635743983,
+   "ks": 0.02016350166046077,
+   "n_tail": 571,
+   "n": 1710,
+   "llr_vs_lognormal": -0.18500249150655224,
+   "vuong_z": -0.42440248909806116,
+   "vuong_p": 0.6712723057562089,
+   "max": 338,
    "median": 3.0,
-   "mean": 8.922809457579973
+   "mean": 8.52046783625731
   },
   "tail_out": {
    "xmin": 7,
-   "alpha": 2.511816923998283,
-   "ks": 0.022278781180185447,
-   "n_tail": 597,
-   "n": 1362,
-   "llr_vs_lognormal": -0.1681456408766424,
-   "vuong_z": -0.35320553387659354,
-   "vuong_p": 0.7239343594897137,
-   "max": 305,
-   "median": 6.0,
-   "mean": 9.420704845814978
+   "alpha": 2.527948956609996,
+   "ks": 0.02189300383519044,
+   "n_tail": 659,
+   "n": 1645,
+   "llr_vs_lognormal": -0.09779197732614575,
+   "vuong_z": -0.20551954845074002,
+   "vuong_p": 0.8371662266098774,
+   "max": 308,
+   "median": 5.0,
+   "mean": 8.857142857142858
   },
   "top_indegree": [
    [
     "agent bookkeeping",
-    333
+    338
    ],
    [
     "agent bookkeeping",
-    268
+    278
    ],
    [
     "owner's personal life",
+    270
+   ],
+   [
+    "work projects",
+    260
+   ],
+   [
+    "work projects",
     258
-   ],
-   [
-    "work projects",
-    255
-   ],
-   [
-    "work projects",
-    255
    ],
    [
     "people",
@@ -1937,201 +2222,201 @@
    ],
    [
     "work projects",
-    189
+    200
    ],
    [
     "people",
-    152
+    167
    ],
    [
     "work projects",
-    140
+    142
    ],
    [
-    "work projects",
-    135
+    "the agent itself (its project notes)",
+    139
    ]
   ],
   "top_pagerank": [
    [
     "ontology entities",
-    0.02191
+    0.01862
    ],
    [
     "agent bookkeeping",
-    0.02112
+    0.01791
    ],
    [
     "work projects",
-    0.02024
+    0.01753
    ],
    [
     "agent bookkeeping",
-    0.01755
+    0.01553
    ],
    [
     "owner's personal life",
-    0.01731
+    0.01552
    ],
    [
     "work projects",
-    0.01649
+    0.015
+   ],
+   [
+    "work projects",
+    0.01374
+   ],
+   [
+    "work projects",
+    0.01302
    ],
    [
     "people",
-    0.01469
+    0.0125
    ],
    [
     "work projects",
-    0.0143
-   ],
-   [
-    "work projects",
-    0.01055
-   ],
-   [
-    "people",
-    0.01
+    0.01083
    ]
   ],
   "top_betweenness": [
    [
     "agent bookkeeping",
-    0.24572
-   ],
-   [
-    "agent bookkeeping",
-    0.12068
-   ],
-   [
-    "agent bookkeeping",
-    0.10991
+    0.22742
    ],
    [
     "owner's personal life",
-    0.10406
-   ],
-   [
-    "work projects",
-    0.06504
+    0.12772
    ],
    [
     "agent bookkeeping",
-    0.05741
+    0.12455
    ],
    [
     "agent bookkeeping",
-    0.05478
+    0.09576
    ],
    [
     "work projects",
-    0.05106
+    0.09134
    ],
    [
-    "people",
-    0.04445
+    "agent bookkeeping",
+    0.07626
    ],
    [
     "work projects",
-    0.03599
+    0.06963
+   ],
+   [
+    "work projects",
+    0.0574
+   ],
+   [
+    "work projects",
+    0.04716
+   ],
+   [
+    "work projects",
+    0.04402
    ]
   ],
   "top_hits_hubs": [
    [
     "agent bookkeeping",
-    0.00869
+    0.00839
    ],
    [
     "agent bookkeeping",
-    0.00711
+    0.00716
    ],
    [
     "archived copy",
-    0.00711
+    0.00687
    ],
    [
     "agent bookkeeping",
-    0.007
+    0.00682
    ],
    [
     "archived copy",
-    0.0063
+    0.0061
    ],
    [
     "people",
-    0.00612
+    0.00595
    ],
    [
     "other index / reference",
-    0.00611
+    0.00591
    ],
    [
     "archived copy",
-    0.00594
+    0.00575
    ],
    [
     "agent bookkeeping",
-    0.00583
+    0.00563
    ],
    [
     "archived copy",
-    0.00564
+    0.00545
    ]
   ],
   "top_hits_authorities": [
    [
     "agent bookkeeping",
-    0.02108
+    0.02056
    ],
    [
     "work projects",
-    0.01722
+    0.01685
    ],
    [
     "agent bookkeeping",
-    0.01574
+    0.01551
    ],
    [
     "people",
-    0.01536
-   ],
-   [
-    "work projects",
     0.01479
    ],
    [
+    "work projects",
+    0.01446
+   ],
+   [
     "owner's personal life",
-    0.01387
+    0.01359
    ],
    [
     "work projects",
-    0.01334
+    0.01314
    ],
    [
     "other index / reference",
-    0.01236
+    0.01208
    ],
    [
     "work projects",
-    0.01164
+    0.0114
    ],
    [
     "work projects",
-    0.01148
+    0.01103
    ]
   ],
   "top_outdegree": [
    [
     "agent bookkeeping",
-    305
+    308
    ],
    [
     "agent bookkeeping",
-    230
+    251
    ],
    [
     "agent bookkeeping",
-    202
+    203
    ],
    [
     "agent bookkeeping",
@@ -2139,7 +2424,11 @@
    ],
    [
     "agent bookkeeping",
-    143
+    144
+   ],
+   [
+    "agent bookkeeping",
+    129
    ],
    [
     "agent bookkeeping",
@@ -2150,95 +2439,91 @@
     118
    ],
    [
+    "agent bookkeeping",
+    118
+   ],
+   [
     "archived copy",
     113
-   ],
-   [
-    "agent bookkeeping",
-    110
-   ],
-   [
-    "archived copy",
-    98
    ]
   ],
   "bowtie": {
-   "scc": 1324,
-   "in": 36,
-   "out": 90,
-   "other": 32
+   "scc": 1563,
+   "in": 80,
+   "out": 91,
+   "other": 71
   },
   "bowtie_roles": {
    "in": {
-    "work projects": 6,
-    "owner's personal life": 15,
-    "agent bookkeeping": 11,
-    "topics and sources": 4
+    "owner's personal life": 17,
+    "work projects": 39,
+    "topics and sources": 12,
+    "agent bookkeeping": 12
    },
    "out": {
     "agent bookkeeping": 72,
+    "work projects": 5,
     "archived copy": 4,
     "people": 4,
-    "work projects": 4,
     "other index / reference": 4,
-    "owner's personal life": 1,
-    "topics and sources": 1
+    "topics and sources": 1,
+    "owner's personal life": 1
    }
   },
   "betweenness_mass_undirected": {
-   "other": 0.05496253925640732,
-   "world": 0.48972669722846934,
-   "self": 0.4553107635151202
+   "other": 0.0401829353892242,
+   "world": 0.554661554515345,
+   "self": 0.40515551009543244
   },
   "betweenness_mass_directed": {
-   "other": 0.09058586622120826,
-   "world": 0.5248675118839689,
-   "self": 0.38454662189482325
+   "other": 0.07865998711350827,
+   "world": 0.5884431705988645,
+   "self": 0.3328968422876255
   },
   "hub_sources": [
    {
     "role": "agent bookkeeping",
-    "in": 333,
+    "in": 338,
     "from": {
-     "world": 105,
+     "world": 107,
      "other": 48,
-     "self": 180
+     "self": 183
     }
    },
    {
     "role": "agent bookkeeping",
-    "in": 268,
+    "in": 278,
     "from": {
      "other": 31,
-     "self": 195,
-     "world": 42
+     "self": 203,
+     "world": 44
     }
    },
    {
     "role": "owner's personal life",
-    "in": 258,
+    "in": 270,
     "from": {
-     "world": 189,
+     "world": 201,
      "self": 48,
      "other": 21
     }
    },
    {
     "role": "work projects",
-    "in": 255,
+    "in": 260,
     "from": {
-     "other": 94,
-     "world": 73,
-     "self": 88
+     "other": 21,
+     "world": 143,
+     "self": 96
     }
    },
    {
     "role": "work projects",
-    "in": 255,
+    "in": 258,
     "from": {
-     "other": 21,
-     "world": 139,
-     "self": 95
+     "other": 94,
+     "world": 73,
+     "self": 91
     }
    },
    {
@@ -2252,105 +2537,124 @@
    }
   ],
   "seam": {
-   "fiedler": 0.03330599544352909,
-   "small_side": 160,
+   "fiedler": 0.018693613301524928,
+   "small_side": 351,
    "small_side_roles": [
     [
      "work projects",
-     85
+     262
     ],
     [
      "topics and sources",
-     53
+     81
     ],
     [
      "agent bookkeeping",
-     21
+     6
     ],
     [
      "the agent itself (its project notes)",
-     1
+     2
     ]
    ],
-   "small_side_created_last_14d": 136,
-   "cut_edges": 342
+   "small_side_created_last_14d": 56,
+   "cut_edges": 232
   },
   "robustness": {
    "targeted": {
-    "0.01": 0.9032038173142468,
-    "0.05": 0.8444602272727273,
-    "0.1": 0.6926536731634183,
-    "0.2": 0.47554806070826305
+    "0.01": 0.8947957470621153,
+    "0.05": 0.8367346938775511,
+    "0.1": 0.7390769230769231,
+    "0.2": 0.5429362880886427
    },
    "random": {
-    "0.01": 0.9785276073619631,
-    "0.05": 0.9782670454545455,
-    "0.1": 0.9770614692653673,
-    "0.2": 0.962141652613828
+    "0.01": 0.9606603245663123,
+    "0.05": 0.9572011661807581,
+    "0.1": 0.9499076923076923,
+    "0.2": 0.9376038781163434
    }
   },
   "communities": [
    {
-    "n": 420,
-    "conductance": 0.25020605204285884,
-    "internal_density": 0.036185930219343104,
+    "n": 427,
+    "conductance": 0.25891071638630747,
+    "internal_density": 0.03463403371045948,
     "roles": [
      [
       "agent bookkeeping",
-      120
+      121
      ],
      [
       "work projects",
-      93
+      105
      ],
      [
       "archived copy",
-      86
+      85
      ]
     ]
    },
    {
-    "n": 307,
-    "conductance": 0.26878073596744106,
-    "internal_density": 0.04590066211066403,
+    "n": 360,
+    "conductance": 0.2624113475177305,
+    "internal_density": 0.037016403590219744,
     "roles": [
      [
       "topics and sources",
-      175
+      206
      ],
      [
       "work projects",
-      47
+      51
      ],
      [
       "agent bookkeeping",
-      42
+      48
      ]
     ]
    },
    {
-    "n": 279,
-    "conductance": 0.42979635584137194,
-    "internal_density": 0.013718057811815064,
+    "n": 289,
+    "conductance": 0.41696750902527074,
+    "internal_density": 0.015522875816993464,
     "roles": [
      [
       "agent bookkeeping",
-      227
+      233
      ],
      [
-      "owner's personal life",
-      30
+      "the agent itself (its project notes)",
+      37
      ],
      [
-      "people",
-      12
+      "topics and sources",
+      8
      ]
     ]
    },
    {
-    "n": 150,
-    "conductance": 0.530670022019503,
-    "internal_density": 0.06675615212527965,
+    "n": 212,
+    "conductance": 0.05169172932330827,
+    "internal_density": 0.04511311812572655,
+    "roles": [
+     [
+      "work projects",
+      203
+     ],
+     [
+      "topics and sources",
+      4
+     ],
+     [
+      "agent bookkeeping",
+      3
+     ]
+    ]
+   },
+   {
+    "n": 186,
+    "conductance": 0.5043389484430832,
+    "internal_density": 0.05643708224353386,
     "roles": [
      [
       "agent bookkeeping",
@@ -2358,130 +2662,93 @@
      ],
      [
       "work projects",
-      24
+      39
      ],
      [
       "people",
-      9
+      16
      ]
     ]
    },
    {
-    "n": 137,
-    "conductance": 0.16889738687061823,
-    "internal_density": 0.06998711893516531,
+    "n": 105,
+    "conductance": 0.46596858638743455,
+    "internal_density": 0.046703296703296704,
     "roles": [
      [
-      "work projects",
-      77
+      "owner's personal life",
+      43
      ],
      [
+      "work projects",
+      25
+     ],
+     [
+      "agent bookkeeping",
+      20
+     ]
+    ]
+   },
+   {
+    "n": 96,
+    "conductance": 0.3228228228228228,
+    "internal_density": 0.09890350877192983,
+    "roles": [
+     [
       "topics and sources",
-      50
+      83
      ],
      [
       "agent bookkeeping",
       10
-     ]
-    ]
-   },
-   {
-    "n": 88,
-    "conductance": 0.4843517138599106,
-    "internal_density": 0.0903866248693835,
-    "roles": [
-     [
-      "the agent itself (its project notes)",
-      34
      ],
-     [
-      "agent bookkeeping",
-      27
-     ],
-     [
-      "topics and sources",
-      9
-     ]
-    ]
-   },
-   {
-    "n": 34,
-    "conductance": 0.48299319727891155,
-    "internal_density": 0.1354723707664884,
-    "roles": [
      [
       "work projects",
-      23
-     ],
-     [
-      "people",
-      6
-     ],
-     [
-      "archived copy",
-      4
-     ]
-    ]
-   },
-   {
-    "n": 15,
-    "conductance": 0.41025641025641024,
-    "internal_density": 0.21904761904761905,
-    "roles": [
-     [
-      "owner's personal life",
-      15
-     ]
-    ]
-   },
-   {
-    "n": 11,
-    "conductance": 0.574468085106383,
-    "internal_density": 0.5454545454545454,
-    "roles": [
-     [
-      "work projects",
-      9
-     ],
-     [
-      "agent bookkeeping",
       2
      ]
     ]
    },
    {
-    "n": 9,
-    "conductance": 0.569620253164557,
-    "internal_density": 0.4722222222222222,
+    "n": 33,
+    "conductance": 0.03482587064676617,
+    "internal_density": 0.18371212121212122,
     "roles": [
      [
       "work projects",
-      8
-     ],
+      33
+     ]
+    ]
+   },
+   {
+    "n": 26,
+    "conductance": 0.033112582781456956,
+    "internal_density": 0.2246153846153846,
+    "roles": [
      [
-      "topics and sources",
-      1
+      "work projects",
+      26
      ]
     ]
    }
   ],
-  "zero_out": 120,
-  "zero_in": 44
+  "zero_out": 160,
+  "zero_in": 95
  },
  "absorption": {
   "all": {
-   "born": 1669,
-   "linked_same_day": 1515,
-   "born_unlinked": 154,
-   "unlinked_with_28d_followup": 137,
-   "linked_within_7d": 33,
-   "linked_within_28d": 46,
-   "never_linked": 43,
-   "never_linked_still_present": 39,
+   "born": 1995,
+   "linked_same_day": 1775,
+   "born_unlinked": 220,
+   "unlinked_with_28d_followup": 177,
+   "linked_within_7d": 51,
+   "linked_within_28d": 69,
+   "never_linked": 60,
+   "never_linked_still_present": 56,
    "never_by_role": {
     "agent bookkeeping": 8,
-    "owner's personal life": 29,
-    "topics and sources": 2
+    "owner's personal life": 30,
+    "topics and sources": 4,
+    "work projects": 14
    }
   },
   "before_layers": {
@@ -2499,100 +2766,123 @@
    }
   },
   "since_layers": {
-   "born": 1189,
-   "linked_same_day": 1165,
-   "born_unlinked": 24,
-   "unlinked_with_28d_followup": 7,
-   "linked_within_7d": 3,
-   "linked_within_28d": 4,
-   "never_linked": 3,
-   "never_linked_still_present": 3,
+   "born": 1515,
+   "linked_same_day": 1425,
+   "born_unlinked": 90,
+   "unlinked_with_28d_followup": 47,
+   "linked_within_7d": 21,
+   "linked_within_28d": 27,
+   "never_linked": 20,
+   "never_linked_still_present": 20,
    "never_by_role": {
-    "topics and sources": 2,
-    "agent bookkeeping": 1
+    "topics and sources": 4,
+    "agent bookkeeping": 1,
+    "work projects": 14,
+    "owner's personal life": 1
    }
+  }
+ },
+ "linked_by_writer_since_25nov": {
+  "sessions and merges": {
+   "born": 239,
+   "linked_same_day": 182,
+   "never_linked": 36
+  },
+  "note runs": {
+   "born": 41,
+   "linked_same_day": 41,
+   "never_linked": 0
+  },
+  "research runs": {
+   "born": 46,
+   "linked_same_day": 37,
+   "never_linked": 9
   }
  },
  "revision": {
   "all": {
-   "n": 1482,
-   "once": 805,
-   "stale90": 169,
-   "touches": 10069
+   "n": 1805,
+   "once": 938,
+   "stale90": 206,
+   "touches": 11561
   },
   "other index / reference": {
-   "n": 22,
-   "once": 4,
-   "stale90": 4,
-   "touches": 2171
+   "n": 24,
+   "once": 9,
+   "stale90": 5,
+   "touches": 2156
   },
   "people": {
    "n": 93,
-   "once": 16,
-   "stale90": 1,
-   "touches": 677
+   "once": 15,
+   "stale90": 5,
+   "touches": 698
   },
   "work projects": {
-   "n": 293,
-   "once": 143,
-   "stale90": 1,
-   "touches": 2295
+   "n": 509,
+   "once": 253,
+   "stale90": 2,
+   "touches": 3070
   },
   "agent bookkeeping": {
-   "n": 536,
-   "once": 378,
-   "stale90": 96,
-   "touches": 3392
+   "n": 543,
+   "once": 367,
+   "stale90": 129,
+   "touches": 3623
   },
   "owner's personal life": {
-   "n": 78,
-   "once": 46,
+   "n": 82,
+   "once": 47,
    "stale90": 40,
-   "touches": 399
+   "touches": 500
   },
   "ontology entities": {
    "n": 57,
-   "once": 14,
-   "stale90": 24,
-   "touches": 240
+   "once": 13,
+   "stale90": 22,
+   "touches": 245
   },
   "the agent itself (its project notes)": {
-   "n": 36,
+   "n": 41,
    "once": 23,
    "stale90": 0,
-   "touches": 153
+   "touches": 203
   },
   "archived copy": {
-   "n": 112,
-   "once": 106,
+   "n": 115,
+   "once": 100,
    "stale90": 3,
-   "touches": 121
+   "touches": 134
   },
   "topics and sources": {
-   "n": 255,
-   "once": 75,
+   "n": 341,
+   "once": 111,
    "stale90": 0,
-   "touches": 621
+   "touches": 932
   }
  },
  "age_indegree_spearman_30sep": 0.27331265524678827,
  "typed": {
   "now": {
-   "entities": 403,
-   "edges": 810,
-   "density": 0.009999629643346542,
-   "components": 94,
-   "giant_frac": 0.7667493796526055,
-   "communities": 9,
-   "modularity": 0.5181945694374627,
+   "entities": 323,
+   "edges": 826,
+   "density": 0.015883699017364382,
+   "components": 6,
+   "giant_frac": 0.9814241486068112,
+   "communities": 11,
+   "modularity": 0.5196363636363637,
    "top_degree": [
     [
      "person",
-     147
+     149
     ],
     [
      "organization",
-     86
+     87
+    ],
+    [
+     "project",
+     37
     ],
     [
      "project",
@@ -2608,14 +2898,10 @@
     ],
     [
      "project",
-     29
-    ],
-    [
-     "organization",
      28
     ],
     [
-     "project",
+     "organization",
      28
     ],
     [
@@ -2630,27 +2916,31 @@
    "top_pagerank": [
     [
      "person",
-     0.0803
+     0.0827
     ],
     [
      "organization",
-     0.0441
+     0.0452
     ],
     [
      "project",
-     0.0198
+     0.0249
     ],
     [
      "project",
-     0.0167
+     0.0189
     ],
     [
      "project",
-     0.016
+     0.0163
     ],
     [
      "organization",
-     0.0148
+     0.0151
+    ],
+    [
+     "project",
+     0.0146
     ],
     [
      "project",
@@ -2658,57 +2948,53 @@
     ],
     [
      "project",
-     0.014
+     0.0122
     ],
     [
      "project",
-     0.012
-    ],
-    [
-     "project",
-     0.0102
+     0.0104
     ]
    ],
    "top_betweenness": [
     [
      "person",
-     0.6022
+     0.5989
     ],
     [
      "organization",
-     0.2391
+     0.2282
     ],
     [
      "project",
-     0.1055
+     0.1323
     ],
     [
      "project",
-     0.0696
+     0.0777
     ],
     [
      "project",
-     0.0676
+     0.0757
     ],
     [
      "project",
-     0.067
+     0.0656
     ],
     [
      "project",
-     0.0582
+     0.0566
     ],
     [
      "organization",
-     0.0438
+     0.0433
     ],
     [
      "project",
-     0.0285
+     0.0278
     ],
     [
      "person",
-     0.0253
+     0.025
     ]
    ],
    "type_counts_top": [
@@ -2717,12 +3003,8 @@
      99
     ],
     [
-     "project-log",
-     68
-    ],
-    [
      "project",
-     61
+     62
     ],
     [
      "organization",
@@ -2730,14 +3012,18 @@
     ],
     [
      "research",
-     17
+     18
     ],
     [
      "technology",
      17
+    ],
+    [
+     "topic",
+     11
     ]
    ],
-   "n_types": 29
+   "n_types": 23
   },
   "june": {
    "entities": 140,
@@ -2745,8 +3031,8 @@
    "density": 0.035149023638232274,
    "components": 2,
    "giant_frac": 0.9928571428571429,
-   "communities": 8,
-   "modularity": 0.49356212167846514,
+   "communities": 10,
+   "modularity": 0.4965459457610888,
    "top_degree": [
     [
      "person",

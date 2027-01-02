@@ -28,7 +28,8 @@ implies, the time from a note's creation to its first inbound link, and how ofte
 revised. Betweenness is sampled, and every random step uses a fixed seed.
 
 `draw.py` lays the graph out with ForceAtlas2 at four dates and writes positions, kinds and
-links with no names or paths, in shuffled order.
+links with no names or paths, in shuffled order. The article uses 2026-04-13, 2026-09-30,
+2026-11-24 and 2026-12-31.
 
 `analyze.py`, `extras.py` and `deep.py` write `private*.json` files with real note paths
 alongside the public numbers. Keep the output directory out of any public repository.

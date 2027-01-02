@@ -752,28 +752,153 @@
    }
   },
   {
-   "date": "2026-11-24",
+   "date": "2026-11-30",
    "edges_into": {
-    "other index / reference": 0.04208557400046762,
-    "agent bookkeeping": 0.16280882238329047,
-    "work projects": 0.2907022055958226,
-    "ontology entities": 0.0652326397007248,
-    "people": 0.21175278622087132,
-    "archived copy": 0.01995167952614761,
-    "topics and sources": 0.12282752708284624,
-    "the agent itself (its project notes)": 0.038422570337463956,
-    "owner's personal life": 0.046216195152365365
+    "other index / reference": 0.03690888119953864,
+    "agent bookkeeping": 0.16101499423298732,
+    "work projects": 0.29557862360630527,
+    "ontology entities": 0.0643598615916955,
+    "people": 0.21084198385236447,
+    "archived copy": 0.02445213379469435,
+    "topics and sources": 0.12310649750096117,
+    "the agent itself (its project notes)": 0.03790849673202614,
+    "owner's personal life": 0.045828527489427145
    },
    "nodes": {
-    "other index / reference": 22,
+    "other index / reference": 19,
     "people": 93,
-    "work projects": 293,
-    "agent bookkeeping": 536,
-    "owner's personal life": 78,
+    "work projects": 312,
+    "agent bookkeeping": 537,
+    "owner's personal life": 79,
     "ontology entities": 57,
     "the agent itself (its project notes)": 36,
-    "archived copy": 112,
-    "topics and sources": 255
+    "archived copy": 115,
+    "topics and sources": 263
+   }
+  },
+  {
+   "date": "2026-12-07",
+   "edges_into": {
+    "other index / reference": 0.03504825484362528,
+    "agent bookkeeping": 0.15376242652927943,
+    "work projects": 0.31717582178361514,
+    "ontology entities": 0.06073579566069226,
+    "people": 0.20194470647993615,
+    "archived copy": 0.02314781220521007,
+    "topics and sources": 0.12742181264059213,
+    "the agent itself (its project notes)": 0.037370292431608734,
+    "owner's personal life": 0.043393077425440824
+   },
+   "nodes": {
+    "other index / reference": 19,
+    "people": 93,
+    "work projects": 403,
+    "agent bookkeeping": 540,
+    "owner's personal life": 79,
+    "ontology entities": 57,
+    "the agent itself (its project notes)": 40,
+    "archived copy": 115,
+    "topics and sources": 308
+   }
+  },
+  {
+   "date": "2026-12-14",
+   "edges_into": {
+    "other index / reference": 0.033842488789237665,
+    "agent bookkeeping": 0.1491031390134529,
+    "work projects": 0.3255325112107623,
+    "ontology entities": 0.05906670403587444,
+    "people": 0.1975896860986547,
+    "archived copy": 0.022351457399103138,
+    "topics and sources": 0.13228699551569506,
+    "the agent itself (its project notes)": 0.03643497757847534,
+    "owner's personal life": 0.04379204035874439
+   },
+   "nodes": {
+    "other index / reference": 24,
+    "people": 93,
+    "work projects": 450,
+    "agent bookkeeping": 543,
+    "owner's personal life": 81,
+    "ontology entities": 57,
+    "the agent itself (its project notes)": 40,
+    "archived copy": 115,
+    "topics and sources": 333
+   }
+  },
+  {
+   "date": "2026-12-21",
+   "edges_into": {
+    "other index / reference": 0.03339094365710335,
+    "agent bookkeeping": 0.14718285516764604,
+    "work projects": 0.3308676114759765,
+    "ontology entities": 0.058278603525751815,
+    "people": 0.19605945385413065,
+    "archived copy": 0.022053231939163497,
+    "topics and sources": 0.13252678880055305,
+    "the agent itself (its project notes)": 0.03608710680954027,
+    "owner's personal life": 0.04355340477013481
+   },
+   "nodes": {
+    "other index / reference": 24,
+    "people": 93,
+    "work projects": 485,
+    "agent bookkeeping": 543,
+    "owner's personal life": 82,
+    "ontology entities": 57,
+    "the agent itself (its project notes)": 41,
+    "archived copy": 115,
+    "topics and sources": 341
+   }
+  },
+  {
+   "date": "2026-12-30",
+   "edges_into": {
+    "other index / reference": 0.03315713599231139,
+    "agent bookkeeping": 0.14615226196196884,
+    "work projects": 0.3355529621747786,
+    "ontology entities": 0.057870529278506215,
+    "people": 0.1946866204434681,
+    "archived copy": 0.021898812384155968,
+    "topics and sources": 0.13159881924898745,
+    "the agent itself (its project notes)": 0.03583442026498249,
+    "owner's personal life": 0.04324843825084094
+   },
+   "nodes": {
+    "other index / reference": 24,
+    "people": 93,
+    "work projects": 508,
+    "agent bookkeeping": 543,
+    "owner's personal life": 82,
+    "ontology entities": 57,
+    "the agent itself (its project notes)": 41,
+    "archived copy": 115,
+    "topics and sources": 341
+   }
+  },
+  {
+   "date": "2026-12-31",
+   "edges_into": {
+    "other index / reference": 0.0331503088538092,
+    "agent bookkeeping": 0.14612216884008236,
+    "work projects": 0.3356897735072066,
+    "ontology entities": 0.057858613589567606,
+    "people": 0.194646533973919,
+    "archived copy": 0.02189430336307481,
+    "topics and sources": 0.1315717227179135,
+    "the agent itself (its project notes)": 0.03582704186684969,
+    "owner's personal life": 0.043239533287577216
+   },
+   "nodes": {
+    "other index / reference": 24,
+    "people": 93,
+    "work projects": 509,
+    "agent bookkeeping": 543,
+    "owner's personal life": 82,
+    "ontology entities": 57,
+    "the agent itself (its project notes)": 41,
+    "archived copy": 115,
+    "topics and sources": 341
    }
   }
  ],
@@ -805,7 +930,7 @@
     "person",
     "project",
     "person",
-    "project"
+    "person"
    ],
    "top_hub_degrees": [
     25,
@@ -830,7 +955,7 @@
     "person",
     "project",
     "person",
-    "project"
+    "person"
    ],
    "top_hub_degrees": [
     26,
@@ -843,13 +968,13 @@
   },
   {
    "date": "2026-04-30",
-   "entities": 67,
+   "entities": 65,
    "typed_edges": 200,
    "unresolved": 32,
    "unresolved_rate": 0.13793103448275862,
-   "entity_types": 11,
+   "entity_types": 10,
    "relation_types": 28,
-   "mean_degree": 4.149253731343284,
+   "mean_degree": 4.276923076923077,
    "top_hub_types": [
     "person",
     "organization",
@@ -864,17 +989,17 @@
     8,
     7
    ],
-   "isolated_entities": 3
+   "isolated_entities": 1
   },
   {
    "date": "2026-05-07",
-   "entities": 76,
+   "entities": 74,
    "typed_edges": 254,
    "unresolved": 30,
    "unresolved_rate": 0.1056338028169014,
-   "entity_types": 12,
+   "entity_types": 11,
    "relation_types": 31,
-   "mean_degree": 4.815789473684211,
+   "mean_degree": 4.945945945945946,
    "top_hub_types": [
     "person",
     "organization",
@@ -889,17 +1014,17 @@
     13,
     9
    ],
-   "isolated_entities": 4
+   "isolated_entities": 2
   },
   {
    "date": "2026-05-14",
-   "entities": 82,
+   "entities": 80,
    "typed_edges": 281,
    "unresolved": 36,
    "unresolved_rate": 0.11356466876971609,
-   "entity_types": 12,
+   "entity_types": 11,
    "relation_types": 35,
-   "mean_degree": 5.097560975609756,
+   "mean_degree": 5.225,
    "top_hub_types": [
     "person",
     "organization",
@@ -914,17 +1039,17 @@
     14,
     12
    ],
-   "isolated_entities": 3
+   "isolated_entities": 1
   },
   {
    "date": "2026-05-21",
-   "entities": 95,
+   "entities": 93,
    "typed_edges": 310,
    "unresolved": 44,
    "unresolved_rate": 0.12429378531073447,
-   "entity_types": 17,
+   "entity_types": 16,
    "relation_types": 43,
-   "mean_degree": 5.010526315789473,
+   "mean_degree": 5.118279569892473,
    "top_hub_types": [
     "person",
     "organization",
@@ -939,17 +1064,17 @@
     15,
     14
    ],
-   "isolated_entities": 3
+   "isolated_entities": 1
   },
   {
    "date": "2026-05-28",
-   "entities": 102,
-   "typed_edges": 320,
-   "unresolved": 61,
-   "unresolved_rate": 0.16010498687664043,
-   "entity_types": 18,
+   "entities": 100,
+   "typed_edges": 318,
+   "unresolved": 63,
+   "unresolved_rate": 0.16535433070866143,
+   "entity_types": 17,
    "relation_types": 45,
-   "mean_degree": 4.882352941176471,
+   "mean_degree": 4.94,
    "top_hub_types": [
     "person",
     "organization",
@@ -1418,13 +1543,13 @@
   },
   {
    "date": "2026-10-12",
-   "entities": 313,
+   "entities": 245,
    "typed_edges": 756,
    "unresolved": 40,
    "unresolved_rate": 0.05025125628140704,
-   "entity_types": 21,
+   "entity_types": 20,
    "relation_types": 63,
-   "mean_degree": 4.0702875399361025,
+   "mean_degree": 5.2,
    "top_hub_types": [
     "person",
     "organization",
@@ -1439,17 +1564,17 @@
     26,
     25
    ],
-   "isolated_entities": 70
+   "isolated_entities": 2
   },
   {
    "date": "2026-10-19",
-   "entities": 332,
+   "entities": 261,
    "typed_edges": 786,
    "unresolved": 42,
    "unresolved_rate": 0.050724637681159424,
-   "entity_types": 24,
+   "entity_types": 22,
    "relation_types": 63,
-   "mean_degree": 4.018072289156627,
+   "mean_degree": 5.111111111111111,
    "top_hub_types": [
     "person",
     "organization",
@@ -1464,17 +1589,17 @@
     26,
     25
    ],
-   "isolated_entities": 74
+   "isolated_entities": 3
   },
   {
    "date": "2026-10-26",
-   "entities": 335,
+   "entities": 264,
    "typed_edges": 790,
    "unresolved": 44,
    "unresolved_rate": 0.05275779376498801,
-   "entity_types": 23,
+   "entity_types": 21,
    "relation_types": 63,
-   "mean_degree": 4.005970149253732,
+   "mean_degree": 5.083333333333333,
    "top_hub_types": [
     "person",
     "organization",
@@ -1489,17 +1614,17 @@
     26,
     25
    ],
-   "isolated_entities": 75
+   "isolated_entities": 4
   },
   {
    "date": "2026-11-02",
-   "entities": 362,
+   "entities": 289,
    "typed_edges": 864,
    "unresolved": 49,
    "unresolved_rate": 0.05366922234392114,
-   "entity_types": 26,
+   "entity_types": 23,
    "relation_types": 63,
-   "mean_degree": 4.104972375690608,
+   "mean_degree": 5.141868512110727,
    "top_hub_types": [
     "person",
     "organization",
@@ -1514,17 +1639,17 @@
     28,
     27
    ],
-   "isolated_entities": 76
+   "isolated_entities": 3
   },
   {
    "date": "2026-11-09",
-   "entities": 370,
+   "entities": 297,
    "typed_edges": 882,
    "unresolved": 48,
    "unresolved_rate": 0.05161290322580645,
-   "entity_types": 26,
+   "entity_types": 23,
    "relation_types": 63,
-   "mean_degree": 4.113513513513514,
+   "mean_degree": 5.124579124579125,
    "top_hub_types": [
     "person",
     "organization",
@@ -1539,17 +1664,17 @@
     29,
     28
    ],
-   "isolated_entities": 76
+   "isolated_entities": 3
   },
   {
    "date": "2026-11-16",
-   "entities": 379,
+   "entities": 306,
    "typed_edges": 907,
    "unresolved": 48,
    "unresolved_rate": 0.050261780104712044,
-   "entity_types": 26,
+   "entity_types": 23,
    "relation_types": 63,
-   "mean_degree": 4.142480211081794,
+   "mean_degree": 5.130718954248366,
    "top_hub_types": [
     "person",
     "organization",
@@ -1564,17 +1689,17 @@
     31,
     29
    ],
-   "isolated_entities": 77
+   "isolated_entities": 4
   },
   {
    "date": "2026-11-23",
-   "entities": 402,
+   "entities": 315,
    "typed_edges": 934,
    "unresolved": 51,
    "unresolved_rate": 0.05177664974619289,
-   "entity_types": 29,
+   "entity_types": 23,
    "relation_types": 63,
-   "mean_degree": 4.029850746268656,
+   "mean_degree": 5.142857142857143,
    "top_hub_types": [
     "person",
     "organization",
@@ -1589,17 +1714,17 @@
     33,
     29
    ],
-   "isolated_entities": 91
+   "isolated_entities": 4
   },
   {
-   "date": "2026-11-24",
-   "entities": 403,
+   "date": "2026-11-30",
+   "entities": 315,
    "typed_edges": 934,
    "unresolved": 51,
    "unresolved_rate": 0.05177664974619289,
-   "entity_types": 29,
+   "entity_types": 23,
    "relation_types": 63,
-   "mean_degree": 4.01985111662531,
+   "mean_degree": 5.142857142857143,
    "top_hub_types": [
     "person",
     "organization",
@@ -1614,7 +1739,132 @@
     33,
     29
    ],
-   "isolated_entities": 92
+   "isolated_entities": 4
+  },
+  {
+   "date": "2026-12-07",
+   "entities": 319,
+   "typed_edges": 939,
+   "unresolved": 51,
+   "unresolved_rate": 0.051515151515151514,
+   "entity_types": 24,
+   "relation_types": 64,
+   "mean_degree": 5.103448275862069,
+   "top_hub_types": [
+    "person",
+    "organization",
+    "project",
+    "project",
+    "project"
+   ],
+   "top_hub_degrees": [
+    147,
+    86,
+    34,
+    33,
+    31
+   ],
+   "isolated_entities": 6
+  },
+  {
+   "date": "2026-12-14",
+   "entities": 323,
+   "typed_edges": 951,
+   "unresolved": 51,
+   "unresolved_rate": 0.05089820359281437,
+   "entity_types": 23,
+   "relation_types": 63,
+   "mean_degree": 5.114551083591332,
+   "top_hub_types": [
+    "person",
+    "organization",
+    "project",
+    "project",
+    "project"
+   ],
+   "top_hub_degrees": [
+    149,
+    87,
+    37,
+    34,
+    33
+   ],
+   "isolated_entities": 4
+  },
+  {
+   "date": "2026-12-21",
+   "entities": 323,
+   "typed_edges": 951,
+   "unresolved": 51,
+   "unresolved_rate": 0.05089820359281437,
+   "entity_types": 23,
+   "relation_types": 63,
+   "mean_degree": 5.114551083591332,
+   "top_hub_types": [
+    "person",
+    "organization",
+    "project",
+    "project",
+    "project"
+   ],
+   "top_hub_degrees": [
+    149,
+    87,
+    37,
+    34,
+    33
+   ],
+   "isolated_entities": 4
+  },
+  {
+   "date": "2026-12-30",
+   "entities": 323,
+   "typed_edges": 951,
+   "unresolved": 51,
+   "unresolved_rate": 0.05089820359281437,
+   "entity_types": 23,
+   "relation_types": 63,
+   "mean_degree": 5.114551083591332,
+   "top_hub_types": [
+    "person",
+    "organization",
+    "project",
+    "project",
+    "project"
+   ],
+   "top_hub_degrees": [
+    149,
+    87,
+    37,
+    34,
+    33
+   ],
+   "isolated_entities": 4
+  },
+  {
+   "date": "2026-12-31",
+   "entities": 323,
+   "typed_edges": 951,
+   "unresolved": 51,
+   "unresolved_rate": 0.05089820359281437,
+   "entity_types": 23,
+   "relation_types": 63,
+   "mean_degree": 5.114551083591332,
+   "top_hub_types": [
+    "person",
+    "organization",
+    "project",
+    "project",
+    "project"
+   ],
+   "top_hub_degrees": [
+    149,
+    87,
+    37,
+    34,
+    33
+   ],
+   "isolated_entities": 4
   }
  ],
  "hub_roles": {
@@ -3004,26 +3254,26 @@
     135
    ]
   ],
-  "2026-11-24": [
+  "2026-11-30": [
    [
     "agent bookkeeping",
-    333
+    334
    ],
    [
     "agent bookkeeping",
-    268
+    269
    ],
    [
     "owner's personal life",
-    258
+    260
    ],
    [
     "work projects",
-    255
+    257
    ],
    [
     "work projects",
-    255
+    256
    ],
    [
     "people",
@@ -3031,56 +3281,267 @@
    ],
    [
     "work projects",
-    189
+    190
    ],
    [
     "people",
-    152
+    155
    ],
    [
     "work projects",
-    140
+    141
    ],
    [
     "work projects",
-    135
+    136
+   ]
+  ],
+  "2026-12-07": [
+   [
+    "agent bookkeeping",
+    335
+   ],
+   [
+    "agent bookkeeping",
+    276
+   ],
+   [
+    "owner's personal life",
+    262
+   ],
+   [
+    "work projects",
+    259
+   ],
+   [
+    "work projects",
+    257
+   ],
+   [
+    "people",
+    201
+   ],
+   [
+    "work projects",
+    195
+   ],
+   [
+    "people",
+    162
+   ],
+   [
+    "work projects",
+    141
+   ],
+   [
+    "work projects",
+    137
+   ]
+  ],
+  "2026-12-14": [
+   [
+    "agent bookkeeping",
+    337
+   ],
+   [
+    "agent bookkeeping",
+    278
+   ],
+   [
+    "owner's personal life",
+    269
+   ],
+   [
+    "work projects",
+    259
+   ],
+   [
+    "work projects",
+    257
+   ],
+   [
+    "people",
+    201
+   ],
+   [
+    "work projects",
+    198
+   ],
+   [
+    "people",
+    165
+   ],
+   [
+    "work projects",
+    142
+   ],
+   [
+    "work projects",
+    139
+   ]
+  ],
+  "2026-12-21": [
+   [
+    "agent bookkeeping",
+    338
+   ],
+   [
+    "agent bookkeeping",
+    278
+   ],
+   [
+    "owner's personal life",
+    270
+   ],
+   [
+    "work projects",
+    260
+   ],
+   [
+    "work projects",
+    258
+   ],
+   [
+    "people",
+    201
+   ],
+   [
+    "work projects",
+    200
+   ],
+   [
+    "people",
+    167
+   ],
+   [
+    "work projects",
+    142
+   ],
+   [
+    "the agent itself (its project notes)",
+    139
+   ]
+  ],
+  "2026-12-30": [
+   [
+    "agent bookkeeping",
+    338
+   ],
+   [
+    "agent bookkeeping",
+    278
+   ],
+   [
+    "owner's personal life",
+    270
+   ],
+   [
+    "work projects",
+    260
+   ],
+   [
+    "work projects",
+    258
+   ],
+   [
+    "people",
+    201
+   ],
+   [
+    "work projects",
+    200
+   ],
+   [
+    "people",
+    167
+   ],
+   [
+    "work projects",
+    142
+   ],
+   [
+    "the agent itself (its project notes)",
+    139
+   ]
+  ],
+  "2026-12-31": [
+   [
+    "agent bookkeeping",
+    338
+   ],
+   [
+    "agent bookkeeping",
+    278
+   ],
+   [
+    "owner's personal life",
+    270
+   ],
+   [
+    "work projects",
+    260
+   ],
+   [
+    "work projects",
+    258
+   ],
+   [
+    "people",
+    201
+   ],
+   [
+    "work projects",
+    200
+   ],
+   [
+    "people",
+    167
+   ],
+   [
+    "work projects",
+    142
+   ],
+   [
+    "the agent itself (its project notes)",
+    139
    ]
   ]
  },
  "thrash": {
-  "pair_removals": 9715,
-  "pair_readds": 276,
-  "pairs_ever_readded": 263,
+  "pair_removals": 9960,
+  "pair_readds": 288,
+  "pairs_ever_readded": 273,
   "removed_by_kind": {
-   "dreaming": 2530,
-   "consolidation": 913,
-   "briefing": 197,
-   "other": 1,
-   "work": 7,
-   "weekend": 88,
+   "dreaming": 2696,
+   "consolidation": 929,
+   "briefing": 200,
+   "other": 4,
+   "work": 25,
+   "weekend": 94,
    "research": 141,
-   "other-scheduled": 11,
-   "scout:": 5599,
-   "merge": 228
+   "scout:": 5622,
+   "merge": 238,
+   "other-scheduled": 11
   },
   "readded_by_kind": {
-   "dreaming": 113,
-   "consolidation": 79,
+   "dreaming": 120,
+   "consolidation": 82,
    "weekend": 14,
    "research": 25,
    "briefing": 15,
-   "other-scheduled": 2,
    "scout:": 23,
-   "merge": 4,
-   "work": 1
+   "merge": 6,
+   "work": 1,
+   "other-scheduled": 2
   },
   "readds_by_role": {
    "other index / reference": 130,
-   "agent bookkeeping": 82,
-   "work projects": 60,
+   "agent bookkeeping": 89,
+   "work projects": 64,
    "the agent itself (its project notes)": 2,
    "owner's personal life": 1,
-   "ontology entities": 1
+   "ontology entities": 1,
+   "people": 1
   }
  }
 }

@@ -15,7 +15,6 @@ import pickle
 import sys
 
 from replay import Blobs, KB, iter_commits, is_kb_note, run_kind
-from analyze import coarse_class, folder_class
 
 # Notes about the agent's own operation rather than about the owner's world.
 META = {"scout-mistake-audit", "review-queue", "research-queue", "session-log", "kg-audits",
@@ -40,7 +39,7 @@ def role(path: str) -> str:
         return "owner's personal life"
     if top == "projects":
         return "work projects"
-    if top in ("topics", "sources"):
+    if top in ("topics", "sources", "lab"):   # lab: one folder per research question
         return "topics and sources"
     if top == "ontology":
         return "ontology entities"
@@ -68,7 +67,8 @@ def main():
         indeg = collections.Counter(t for (_, t) in s["edges"])
         hub_roles[d] = [(role(n), k) for n, k in indeg.most_common(10)]
         # typed ontology layer
-        ents = {n for n, v in s["nodes"].items() if v["etype"]}
+        # Scout's own graph takes a note as an entity only when it has both a name and a type
+        ents = {n for n, v in s["nodes"].items() if v["etype"] and v["name"]}
         typed = [(a, r, b) for (a, r, b, _miss) in s["ont_edges"]]
         res = [(a, r, b) for (a, r, b) in typed if b is not None and b in ents]
         miss = sum(1 for (_, _, b) in typed if b is None or b not in ents)
