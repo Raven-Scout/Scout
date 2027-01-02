@@ -1308,6 +1308,8 @@ def cmd_search(
     max_line: int = SEARCH_MAX_LINE,
     order: str = "rank",
 ) -> Output:
+    if not pattern.strip():
+        raise UsageError("the pattern is empty")
     if min(max_matches, max_per_file, max_line) < 0:
         raise UsageError("--max-matches, --max-per-file and --max-line take 0 (no limit) or more")
     if order not in SEARCH_ORDERS:
@@ -2004,7 +2006,7 @@ def cmd_ranked_search(
     if limit < 1:
         raise UsageError("--limit must be 1 or more")
     if not query_text.strip():
-        raise UsageError("PATTERN must not be empty")
+        raise UsageError("the pattern is empty")
     backend = _open_cmd_backend(vault, reader, kb_root, schema)
     rows = backend.ranked_search(query_text, project=project, limit=limit)
     lines = [f"{_mark(r.get('label'))}{r['path']}  score={float(r['score']):.4f}  [{r['layer']}]" for r in rows]
