@@ -618,6 +618,9 @@ because they spend model usage. `release.sh prepare` prints each step.
    shows on the release PR, which has a checkbox for it. To run it locally:
    `scripts/e2e/self-update/run.sh --from <last tag> --to release/vX.Y.Z`. See
    [`scripts/e2e/self-update/README.md`](scripts/e2e/self-update/README.md).
+4. **First install on a clean Mac (not a gate).** The **clean-mac-install** workflow starts by itself on every push to
+   `release/vX.Y.Z`: on one of GitHub's throwaway Macs, the app's own installer sets up the previous release's engine
+   with the real Claude Code, then upgrades it to the branch's. It doesn't sign in or click through setup.
 
 </details>
 

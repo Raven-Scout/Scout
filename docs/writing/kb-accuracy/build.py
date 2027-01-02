@@ -15,7 +15,6 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-W = 680
 
 # Verdicts per last-edited age band: fully right, partly right, wrong, can't verify, not checkable.
 BANDS = [
@@ -57,9 +56,9 @@ LASTV = [  # label, checkable, couldn't verify, verified, fully right
 VERDICT_ORDER = ["right", "partly", "wrong", "cant", "nc"]
 
 
-def units():
+def units(narrow=False):
     """240 squares, one per claim, a column per age band, coloured by verdict."""
-    per_row, s, gap = 6, 16, 4
+    W, per_row, s, gap = (320, 6, 9, 2.4) if narrow else (680, 6, 16, 4)
     col_w = per_row * (s + gap)
     space = (W - 4 * col_w) / 3
     rows_max = math.ceil(60 / per_row)
@@ -74,10 +73,11 @@ def units():
         for j, k in enumerate(seq):
             r, c = divmod(j, per_row)
             out.append(f'<rect class="u v-{k}" x="{x0 + c*(s+gap):.1f}" y="{base - (r+1)*(s+gap):.1f}" '
-                       f'width="{s}" height="{s}" rx="3"/>')
+                       f'width="{s}" height="{s}" rx="{2 if narrow else 3}"/>')
         ver = v["right"] + v["partly"] + v["wrong"]
         out.append(f'<text class="ax strong" x="{x0:.1f}" y="{base + 20}">{lab}</text>')
-        out.append(f'<text class="ax" x="{x0:.1f}" y="{base + 38}">{100*v["right"]/ver:.0f}% of {ver} fully right</text>')
+        note = f'{100*v["right"]/ver:.0f}%{" right" if narrow else f" of {ver} fully right"}'
+        out.append(f'<text class="ax" x="{x0:.1f}" y="{base + 38}">{note}</text>')
     out.append("</svg>")
     return "\n".join(out)
 
@@ -115,7 +115,7 @@ def pct(a, b):
 
 def main():
     figs = {
-        "units": units(),
+        "units": f'<div class="on-wide">{units()}</div><div class="on-phone">{units(narrow=True)}</div>',
         "age": age_bars(),
         "errors": hbars([(lab, n, str(n), "v-partly", None, None) for lab, n in ERRORS], 11),
         "kinds": hbars([(lab, pct(r, v), f"{pct(r, v):.0f}%", "v-right", f"{r} of {v}", None) for lab, v, r in KINDS]),
