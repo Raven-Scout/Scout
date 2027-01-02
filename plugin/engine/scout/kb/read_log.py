@@ -29,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scout import jsonl_log, safe_write
+from scout import safe_write
 from scout.kb import hosted
 
 LOG_NAME = "kb-reads.jsonl"
@@ -119,7 +119,10 @@ def log_event(
                 log.write(line)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        jsonl_log.rotate_if_full(path, max_bytes=MAX_BYTES)
+        if path.is_file() and path.stat().st_size >= MAX_BYTES:
+            from scout import jsonl_log  # every kb read logs, and hardly any finds the log full
+
+            jsonl_log.rotate_if_full(path, max_bytes=MAX_BYTES)
         # One write per line, O_APPEND: concurrent runs don't interleave a line.
         with safe_write.open_append(path, mode=0o600, binary=True) as fh:
             fh.write(line.encode("utf-8"))
