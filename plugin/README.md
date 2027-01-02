@@ -28,7 +28,7 @@ Most "AI memory" tools are static: they store what you tell them and answer when
 
 ### It keeps a model of its own mistakes
 
-When Scout gets something wrong and you flag it (a 👎 or a one-line correction on its summary), it records a numbered **mistake pattern**: the error type, the root cause, and the fix. Patterns track recurrence — and if one marked "fixed" happens again, it's flagged as a **regression** so it can't quietly rot. The fix is written back into Scout's own instructions, and Scout watches whether the mistake comes back. (The author's log held 297 entries by late November 2026.)
+When Scout gets something wrong and you flag it (a 👎 or a one-line correction on its summary), it records a numbered **mistake pattern**: the error type, the root cause, and the fix. Patterns track recurrence — and if one marked "fixed" happens again, it's flagged as a **regression** so it can't quietly rot. The fix is written back into Scout's own instructions, and Scout watches whether the mistake comes back. (The author's log held 301 entries at the end of 2026.)
 
 ### It rewrites its own instructions — in the open
 

@@ -1,0 +1,2 @@
+- Update the knowledge-graph and mistake-log analyses in Field notes with data through 31 December 2026, shorten all three articles, and give every chart a version that fits a phone screen.
+- Correct the typed-layer finding in the knowledge-graph analysis: the scripts counted notes that Scout doesn't treat as entities, so the layer was never falling apart.
