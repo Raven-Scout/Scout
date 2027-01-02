@@ -654,12 +654,15 @@ def git_safe_commit(vault: Path, message: str, rel_paths: list[str]) -> str:
     <sha>`` on stderr, and an exit code alone can't say whether a commit
     landed before a later step failed. The helper leads its own session, so a
     timeout stops it and its ``git`` children together (raising
-    :class:`CommitTimedOut`); the caller then reads HEAD.
+    :class:`CommitTimedOut`); the caller then reads HEAD. The helper commits in
+    ``SCOUT_DATA_DIR`` before its own vault, so it is given ``vault`` there: the
+    caller's may name another one (``--repo``).
     """
     before = _head(vault)
     proc = subprocess.Popen(
         [str(vault / COMMIT_HELPER), message, *rel_paths],
         cwd=vault,
+        env={**os.environ, "SCOUT_DATA_DIR": str(vault)},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

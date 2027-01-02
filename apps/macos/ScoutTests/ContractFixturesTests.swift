@@ -19,7 +19,7 @@ struct ContractFixturesTests {
     static let appReads = [
         "changes-digest.json", "changes.json", "claude-auth.json", "connector-alerts.json",
         "delegate-status.json", "doctor-run-health.json", "engagement.json", "inbox-review.json",
-        "lab-list-detached.json", "lab-list.json", "lab-thread.json", "parser-corpus.json",
+        "kb-undo.json", "lab-list-detached.json", "lab-list.json", "lab-thread.json", "parser-corpus.json",
         "protection-status.json", "resolve-prompt.json", "run-ledger.json", "run-progress.alive",
         "topic-board-files.json", "usage-summary.json",
     ]

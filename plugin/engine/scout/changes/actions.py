@@ -236,9 +236,13 @@ def _sides(
     return before, after
 
 
-def _plan(vault: Path, commit: str) -> _Plan | str:
+_Entries = Sequence[tuple[str, Sequence[str]]]  # what a commit changed: (status, its path or a rename's two)
+
+
+def _plan(vault: Path, commit: str, pick: Callable[[_Entries], list[str]] = own_paths) -> _Plan | str:
     """The undo for ``commit``, or the problem: ``root-commit`` or ``git-unreadable`` (git failed, the commit isn't on
-    HEAD, it has no own paths, or one of them isn't a regular file)."""
+    HEAD, it has no own paths, or one of them isn't a regular file). ``pick`` chooses the paths to undo from what the
+    commit changed, both sides of a rename or neither (``scoutctl kb undo`` picks notes)."""
     if not _FULL_SHA_RE.match(commit) or not _at_top(vault):
         return "git-unreadable"
     line = _git(vault, "rev-list", "--parents", "-n", "1", commit, "--")
@@ -251,12 +255,12 @@ def _plan(vault: Path, commit: str) -> _Plan | str:
     if _git(vault, "merge-base", "--is-ancestor", commit, "HEAD") is None:
         return "git-unreadable"
     entries = name_status(vault, commit) or []
-    paths = own_paths(entries)
+    paths = pick(entries)
     sides = _sides(vault, parent, commit, paths) if paths else None
     if sides is None:
         return "git-unreadable"
     before, after = sides
-    # name_status detects renames against the same first parent; own_paths holds both sides of each.
+    # name_status detects renames against the same first parent; ``pick`` returns both sides of each.
     renamed = {sides_[0]: sides_[1] for status, sides_ in entries if status[:1] == "R" and sides_[0] in paths}
     steps = [_Step(new, old, before.get(old), after.get(new)) for old, new in renamed.items()]
     paired = {*renamed, *renamed.values()}
