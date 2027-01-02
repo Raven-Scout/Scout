@@ -4840,6 +4840,8 @@ def cli_brain_reads_record(
     else:
         for f in row["files"]:
             read = f"{f['lines_read']} of {f['lines']} lines" if f["reason"] is None else f"not placed ({f['reason']})"
+            if f["lines_read_at_least"] is not None:
+                read = f"at least {f['lines_read_at_least']} of {f['lines']} lines ({f['reason']})"
             typer.echo(f"brain reads: {f['file']}: {read}")
 
 

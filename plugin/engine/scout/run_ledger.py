@@ -85,7 +85,8 @@ def run_dict(row: OutcomeRow, reads: dict | None = None) -> dict:
         "brain_bytes": row.brain_bytes,
         "plugin_version": row.plugin_version,
         # How much of its brain file the run read, from its transcript (scout.brain_reads): status ok | unknown with
-        # a reason, and per file its line totals and its full, partial and shell reads, a subagent's apart. The
+        # a reason, and per file its line totals and its full, partial and shell reads, a subagent's apart. When not
+        # every line it read can be named, lines_read is null and lines_read_at_least has those that can. The
         # sections are in `scoutctl brain-reads summary --json`. null for a run that recorded nothing.
         "brain_reads": reads,
         # How the run signed in to Claude (login | token | environment), why it isn't the login when the runner
