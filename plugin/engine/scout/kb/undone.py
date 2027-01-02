@@ -54,6 +54,7 @@ from scout.kb.undo import (
     FileUndo,
     _file,
     _joint,
+    joint_status,
     read_trailers,
 )
 
@@ -218,7 +219,7 @@ class _Change:
 
 
 def _changes(vault: Path, undo: _UndoCommit) -> list[_Change]:
-    entries = name_status(vault, undo.sha)
+    entries = (joint_status if undo.joint and _joint(vault, undo.sha) else name_status)(vault, undo.sha)
     if entries is None:
         raise Unreadable("an undo's commit can't be read")
     inside = [(status[:1], sides) for status, sides in entries if all(p.startswith(SCOPE) for p in sides)]

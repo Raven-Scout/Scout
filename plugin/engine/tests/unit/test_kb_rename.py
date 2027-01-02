@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -213,6 +214,177 @@ def test_an_undo_keeps_what_was_written_since(vault: Path) -> None:
     put(vault, {TODAY: text(vault, TODAY) + "- [ ] Three\n"})
     assert undo(vault, out).undone
     assert text(vault, TODAY) == day + "- [ ] Three\n"
+
+
+def test_an_undo_takes_a_short_note_back_with_what_was_written_since(vault: Path) -> None:
+    """In a short note the name is most of the text, so git doesn't see a rename: it lists one note gone, one new."""
+    from scout.changes.actions import name_status
+    from scout.kb.undone import undone
+
+    priya, shaw = f"{KB}people/priya-shah.md", f"{KB}people/priya-shaw.md"
+    short = SEED[priya] + "\nLikes tea.\n"
+    put(vault, {priya: short})
+    out = rename(vault, "Priya Shah", "Priya Shaw")
+    assert {status for status, _ in name_status(vault, out.commit or "") or []} >= {"A", "D"}  # what this test is about
+    put(vault, {shaw: text(vault, shaw) + "\n## Role\n\nLeads the demo.\n"}, "scout: briefing")
+    back = undo(vault, out)
+    assert back.undone and not back.refused
+    assert not (vault / shaw).exists()
+    assert text(vault, priya) == short + "\n## Role\n\nLeads the demo.\n"
+    assert [(row.change, row.path, row.moved_to) for row in undone(vault, "owner")] == [("moved", priya, shaw)]
+    assert ku.undo(vault, [back.commit or ""], env={}, commit=commit).undone  # and the undo can be undone
+    assert text(vault, shaw).endswith("Leads the demo.\n") and not (vault / priya).exists()
+
+
+def test_a_new_note_renamed_or_merged_since_isnt_called_undone(vault: Path) -> None:
+    """What the save wrote is still in the vault under another name, so "already as it was before" would be wrong."""
+    mia = f"{KB}people/mia-stone.md"
+    note = "---\nname: Mia Stone\ntype: person\n---\n# Mia Stone\n\nWrong fact.\n"
+
+    def after(*changes: Callable[[], object]) -> ku.Undo:
+        added = put(vault, {mia: note}, "scout: briefing")
+        for change in changes:
+            change()
+        before = files(vault)
+        out = ku.undo(vault, [added], env={}, commit=commit)
+        assert files(vault) == before and not out.undone
+        return out
+
+    still = ([], [(mia, "edited-since")])
+    gone = ([mia], [])
+    alex, sam = f"{KB}people/mia-berg.md", f"{KB}people/sam-rivera.md"
+
+    out = after(lambda: rename(vault, "Mia Stone", "Mia Berg"))
+    assert (out.already, out.refused) == still
+    put(vault, {alex: None})  # and removed under its new name
+    out = ku.undo(vault, out.commits, env={}, commit=commit)
+    assert (out.already, out.refused) == gone
+
+    out = after(lambda: merge(vault, "Mia Stone", "sam-rivera"))
+    assert (out.already, out.refused) == still
+    put(vault, {sam: text(vault, sam).split("## Mia Stone")[0]})  # and its lines taken out by hand
+    out = ku.undo(vault, out.commits, env={}, commit=commit)
+    assert (out.already, out.refused) == gone
+
+    moved = f"{KB}archive/mia-stone.md"
+    out = after(lambda: put(vault, {mia: None, moved: note}))  # moved without `kb rename`
+    assert (out.already, out.refused) == still
+
+    put(vault, {moved: None})
+    out = after(lambda: put(vault, {mia: None}))
+    assert (out.already, out.refused) == gone
+
+
+@pytest.mark.parametrize("how", ["merge", "delete"])
+@pytest.mark.parametrize("then", ["rename", "merge"])
+def test_undoing_a_removal_twice_brings_no_second_copy(vault: Path, how: str, then: str) -> None:
+    mia, alex = f"{KB}people/mia-stone.md", f"{KB}people/priya-shah.md"
+    put(vault, {mia: "---\nname: Mia Stone\ntype: person\n---\n# Mia Stone\n\nLikes tea.\n"})
+    gone = merge(vault, "Mia Stone", "sam-rivera").commit if how == "merge" else put(vault, {mia: None})
+    assert ku.undo(vault, [gone or ""], env={}, commit=commit).undone and (vault / mia).exists()
+    if then == "rename":
+        rename(vault, "Mia Stone", "Mia Berg")
+    else:
+        merge(vault, "Mia Stone", alex)
+    before = files(vault)
+    out = ku.undo(vault, [gone or ""], env={}, commit=commit)
+    assert (mia, "edited-since") in out.refused and not out.undone and files(vault) == before
+
+
+@pytest.mark.parametrize("alike", [True, False])
+@pytest.mark.parametrize("how", ["merge", "delete"])
+def test_what_was_written_in_one_note_never_moves_into_another(vault: Path, how: str, alike: bool) -> None:
+    """Undo a save that removed Priya's note together with one that added Nora's: that undo brings one note back and
+    removes the other, which git may list as a rename. A line added to Priya's since must not end in Nora's."""
+    priya, nora = f"{KB}people/priya-shah.md", f"{KB}people/nora-lee.md"
+
+    def note(name: str) -> str:
+        facts = "Works here.\n" if alike else "".join(f"{name} fact {i}, a long one.\n" for i in range(12))
+        head = f"---\nname: {name}\ntype: person\n---\n\n# {name}\n\n## Role\n\n"
+        return f"{head}{facts}\n## Notes\n\n## Contact\n\nBy mail.\n"
+
+    put(vault, {priya: note("Priya Shah")})
+    gone = merge(vault, "Priya Shah", "alex-chen").commit if how == "merge" else put(vault, {priya: None})
+    added = put(vault, {nora: note("Nora Lee")}, "scout: briefing")
+    both = files(vault)
+    back = ku.undo(vault, [gone or "", added], env={}, commit=commit)
+    assert back.undone and (vault / priya).exists() and not (vault / nora).exists()
+    again = ku.undo(vault, [back.commit or ""], env={}, commit=commit)  # nothing written since: it can be undone
+    assert again.undone and files(vault) == both
+    assert ku.undo(vault, [again.commit or ""], env={}, commit=commit).undone
+
+    put(vault, {priya: text(vault, priya) + "\nPriya moved to Oslo.\n"})
+    before = files(vault)
+    out = ku.undo(vault, [back.commit or ""], env={}, commit=commit)
+    assert (priya, "edited-since") in out.refused and not out.undone and files(vault) == before
+
+
+@pytest.mark.parametrize(
+    ("other", "name", "aliases"),
+    [
+        ("projects/priya-shah.md", "Priya Shah rollout", ""),  # a person and a project under one file name
+        ("projects/priya.md", "Priya Shah", ""),  # two notes under one name
+        ("people/nora-lee.md", "Nora Lee", "aliases: [priya-shah]\n"),
+    ],
+)
+@pytest.mark.parametrize("how", ["merge", "delete"])
+def test_nor_into_one_that_shares_its_name(vault: Path, how: str, other: str, name: str, aliases: str) -> None:
+    """The same where the two notes share a file name or a ``name:``: what they say tells them apart."""
+    priya = f"{KB}people/priya-shah.md"
+
+    def note(name: str, fact: str, aliases: str = "") -> str:
+        return (
+            f"---\nname: {name}\ntype: person\n{aliases}---\n\n# {name}\n\n## Role\n\n{fact}\n\n## Notes\n\nBy mail.\n"
+        )
+
+    put(vault, {priya: note("Priya Shah", "Leads the rollout.")})
+    gone = merge(vault, priya, "alex-chen").commit if how == "merge" else put(vault, {priya: None})
+    added = put(vault, {KB + other: note(name, "Starts in May.", aliases)}, "scout: briefing")
+    back = ku.undo(vault, [gone or "", added], env={}, commit=commit)
+    assert back.undone and (vault / priya).exists() and not (vault / KB / other).exists()
+
+    put(vault, {priya: text(vault, priya) + "\nPriya moved to Oslo.\n"})
+    before = files(vault)
+    out = ku.undo(vault, [back.commit or ""], env={}, commit=commit)
+    assert (priya, "edited-since") in out.refused and not out.undone and files(vault) == before
+
+
+@pytest.mark.parametrize("wrote", ["", "\nA run's own line.\n"])
+def test_a_note_a_run_moved_is_still_undone_after_an_edit(vault: Path, wrote: str) -> None:
+    here, there = f"{KB}people/priya-shah.md", f"{KB}archive/priya-shah.md"
+    put(vault, {here: "---\nname: Priya Shah\ntype: person\n---\n\n# Priya Shah\n\n## Role\n\nLeads.\n\n## Notes\n"})
+    moved = put(
+        vault, {there: text(vault, here).replace("Leads.\n", "Leads.\n" + wrote), here: None}, "scout: dreaming"
+    )
+    put(vault, {there: text(vault, there) + "\nPriya moved to Oslo.\n"})
+    out = ku.undo(vault, [moved], env={}, commit=commit)
+    assert out.undone and not (vault / there).exists()
+    assert "Priya moved to Oslo." in text(vault, here) and "own line" not in text(vault, here)
+
+
+def test_a_rename_is_still_undone_after_an_edit_when_text_stands_above_the_title(vault: Path) -> None:
+    priya = f"{KB}people/priya-shah.md"
+    put(
+        vault,
+        {priya: "---\nname: Priya Shah\ntype: person\n---\n\n> Met in May.\n\n# Priya Shah\n\n## Role\n\nLeads.\n"},
+    )
+    out = rename(vault, priya, "Nora Quill")
+    put(vault, {out.new: text(vault, out.new) + "\nMoved to Oslo.\n"})
+    back = undo(vault, out)
+    assert back.undone and text(vault, priya).endswith("\nMoved to Oslo.\n")
+    put(vault, {priya: text(vault, priya) + "\nBack in June.\n"})
+    again = ku.undo(vault, [back.commit or ""], env={}, commit=commit)
+    assert again.undone and text(vault, out.new).endswith("\nBack in June.\n") and not (vault / priya).exists()
+
+
+def test_a_rename_is_undone_with_a_save_that_rewrote_a_line(vault: Path) -> None:
+    priya, facts = f"{KB}people/priya-shah.md", "".join(f"Fact {i}, a long one.\n" for i in range(9))
+    put(vault, {priya: f"---\nname: Priya Shah\ntype: person\n---\n\n# Priya Shah\n\nLeads.\n\n{facts}"})
+    wrong = put(vault, {priya: text(vault, priya).replace("Leads.", "Follows.")}, "scout: briefing")
+    out = rename(vault, priya, "Nora Quill")
+    put(vault, {out.new: text(vault, out.new) + "\nMoved to Oslo.\n"})
+    assert ku.undo(vault, [out.commit or "", wrong], env={}, commit=commit).undone
+    assert "Leads." in text(vault, priya) and text(vault, priya).endswith("\nMoved to Oslo.\n")
 
 
 def test_a_preview_writes_nothing(vault: Path) -> None:

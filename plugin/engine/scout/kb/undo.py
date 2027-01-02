@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 from scout import delegate_apply as da
 from scout.changes import actions
 from scout.changes.actions import _ABSENT, ActionRefused, _Entries, _Op, _State, _Step
-from scout.kb.name_uses import frontmatter_end, without_links
+from scout.kb.name_uses import frontmatter_end, names_of, without_links
 from scout.plural import count
 from scout.repo_sync import RepoSyncError, headless_gate
 
@@ -237,6 +237,7 @@ class _Joint:
 
     gone: str | None = None  # the note a merge took in
     kept: frozenset[str] = frozenset()  # the note it went into
+    rename: bool = False  # the save of a `kb rename`: its two paths are one note, whatever other saves wrote in it
 
 
 def _joint(vault: Path, sha: str) -> _Joint | None:
@@ -244,7 +245,8 @@ def _joint(vault: Path, sha: str) -> _Joint | None:
     removed and one added, a merged note's text in another note, and in files outside ``knowledge-base/`` only links
     changed."""
     raw = actions._git(vault, "log", "-1", f"--format=%(trailers:key={JOINT_TRAILER},valueonly)", sha, "--")
-    if (raw or "").strip() not in ("rename", "merge", "undo"):
+    verb = (raw or "").strip()
+    if verb not in ("rename", "merge", "undo"):
         return None
     listed = actions._git_bytes(vault, "diff-tree", "-r", "-z", "--name-status", "--no-renames", f"{sha}^1", sha, "--")
     fields = os.fsdecode(listed or b"").split("\0")[:-1]
@@ -261,7 +263,7 @@ def _joint(vault: Path, sha: str) -> _Joint | None:
             if old is None or new is None or without_links(old) != without_links(new):
                 return None
     if len(moved) != 1:
-        return _Joint()
+        return _Joint(rename=verb == "rename")
     alone, together = (f"{sha}^1", sha) if by["D"] else (sha, f"{sha}^1")
     text = _text_at(vault, alone, moved[0])
     said = None if text is None else _said(text[frontmatter_end(text) :])
@@ -273,6 +275,75 @@ def _joint(vault: Path, sha: str) -> _Joint | None:
     if not kept:
         return None
     return _Joint(moved[0], frozenset(kept)) if by["D"] else _Joint()
+
+
+def joint_status(vault: Path, sha: str) -> _Entries | None:
+    """What a rename or merge of notes (or its undo) changed, as ``name_status`` lists it, with the renamed note's two
+    paths as one rename. git pairs them only while enough of the text is the same, and in a short note the new name,
+    heading and aliases are most of it. Two notes that don't name each other stay as git lists them: an undo of a merge
+    together with a save that added a note removes one and brings the other back, and they aren't one note."""
+    entries = actions.name_status(vault, sha)
+    gone = [sides[0] for status, sides in entries or [] if status == "D"]
+    new = [sides[0] for status, sides in entries or [] if status == "A"]
+    if entries is None or len(gone) != 1 or len(new) != 1:
+        return entries
+    old, now = _text_at(vault, f"{sha}^1", gone[0]), _text_at(vault, sha, new[0])
+    joint = _joint(vault, sha)
+    sure = joint is not None and joint.rename
+    if old is None or now is None or not _one_note(gone[0], old, new[0], now, sure=sure):
+        return entries
+    return [("R000", (gone[0], new[0])), *((status, sides) for status, sides in entries if status not in ("A", "D"))]
+
+
+def _one_note(rel: str, text: str, other: str, other_text: str, *, sure: bool = False) -> bool:
+    """Whether the two files are one note under two paths: the same ``name:``, or the same file name and no other
+    ``name:``, or one's file name among the other's aliases, where ``kb rename`` keeps it; and, under the title, not a
+    line on each side that the other lacks. A person and a project can share a file name, and two notes a ``name:``.
+    ``sure``: a ``kb rename`` made one from the other, so the names are enough."""
+    a, b = names_of(rel, text), names_of(other, other_text)
+    same = a.name == b.name if a.name and b.name else a.stem.casefold() == b.stem.casefold()
+    if not same and a.stem not in b.declared and b.stem not in a.declared:
+        return False
+    if sure:
+        return True
+    mine, others = _under_title(text), _under_title(other_text)
+    return mine <= others or others <= mine
+
+
+def _under_title(text: str) -> set[str]:
+    """What a note says beside its title, which a rename changes, whatever its links say."""
+    from scout.kb.rename import _title  # it imports this module
+
+    title = _title(text)
+    body = text[frontmatter_end(text) :] if title is None else text[frontmatter_end(text) : title[0]] + text[title[1] :]
+    return _said(body)
+
+
+def _guessed(vault: Path, step: _Step, commits: Sequence[str]) -> bool:
+    """Whether only git's likeness pairs the step's two paths. Two notes made from one template look alike, so what was
+    written in one since must not move into the other."""
+    if step.read == step.write or not step.read.endswith(".md") or not step.write.endswith(".md"):
+        return False
+    before, after = actions._blob(vault, step.before), actions._blob(vault, step.after)
+    if before is None or after is None:
+        return False
+    old, new = (raw.decode("utf-8", errors="replace").replace("\r\n", "\n") for raw in (before, after))
+    return not _one_note(step.write, old, step.read, new, sure=_only_renames(vault, step, commits))
+
+
+def _only_renames(vault: Path, step: _Step, commits: Sequence[str]) -> bool:
+    """Whether ``kb rename`` alone led from the step's older path to its newer one."""
+    came: dict[str, str] = {}
+    for sha in commits:
+        joint = _joint(vault, sha)
+        if joint is not None and joint.rename:
+            for status, sides in joint_status(vault, sha) or []:
+                if status[:1] == "R":
+                    came.setdefault(sides[1], sides[0])  # newest save first
+    path = step.read
+    while path != step.write and path in came:
+        path = came.pop(path)
+    return path == step.write
 
 
 def _text_at(vault: Path, commit: str, path: str) -> str | None:
@@ -348,7 +419,7 @@ def _collect(vault: Path, undo: Undo, notes: Sequence[str]) -> list[_Step]:
             into += pick(entries, joint)
             return into
 
-        plan = actions._plan(vault, sha, noted)
+        plan = actions._plan(vault, sha, noted, joint_status if joint else None)
         if isinstance(plan, str):
             if plan == "root-commit":
                 raise RepoSyncError(
@@ -433,6 +504,53 @@ def _is_back(vault: Path, step: _Step, tree: _Tree) -> bool:
     if any(map(actions._binary, (data, before, after))):
         return False
     return actions._merge(vault, data, after, before) == data  # edited since, and none of the saves' lines are left
+
+
+def _lives_on(vault: Path, step: _Step, tree: _Tree, commits: Sequence[str]) -> bool:
+    """Whether the note these saves added, or removed and an undo put back, is gone only because it was renamed, moved
+    or merged into another since: what it said is still there under another name. Undoing them would then do nothing,
+    or bring a second copy."""
+    blob = step.after if step.before is None else step.before
+    if (step.before is None) == (step.after is None) or blob is None:
+        return False
+    tree.read(step.read)
+    if tree.first[step.read][0] != "absent":
+        return False
+    raw = actions._blob(vault, blob)
+    text = None if raw is None else raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    wrote = set() if text is None else _said(text[frontmatter_end(text) :]) - {""}
+    todo, seen = [(step.read, False)], set()
+    while todo:
+        path, merged = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        kind, data, _bits = actions._current(vault / path)
+        if kind != "absent":  # after a merge the note was there before: only the lines tell
+            if not merged or data is None or wrote & _said(data.decode("utf-8", errors="replace")):
+                return True
+            continue
+        sha = actions._git(
+            vault,
+            "--literal-pathspecs",
+            "log",
+            "-1",
+            "--format=%H",
+            "--no-renames",
+            "--diff-filter=D",
+            "HEAD",
+            "--",
+            path,
+        )
+        if not (sha := (sha or "").strip()) or sha in commits:
+            continue
+        joint = _joint(vault, sha)
+        if joint is not None and joint.gone == path:
+            todo += [(kept, True) for kept in joint.kept]
+            continue
+        entries = (joint_status if joint is not None else actions.name_status)(vault, sha)
+        todo += [(sides[1], merged) for _s, sides in entries or [] if len(sides) == 2 and sides[0] == path]
+    return False
 
 
 def _label_opens(vault: Path, step: _Step, now: _State, then: _State) -> bool:
@@ -534,10 +652,15 @@ def _work_out(vault: Path, undo: Undo, steps: Sequence[_Step]) -> None:
             refuse(step, "not-a-plain-file")
         elif step.before == step.after and step.read == step.write:
             undo.already.append(step.write)
+        elif _lives_on(vault, step, tree, undo.commits):
+            refuse(step, "edited-since")
         elif _is_back(vault, step, tree):
             undo.already.append(step.write if step.before is not None else step.read)
         else:
             was, saved = tree.read(step.read), dict(tree.now)
+            if was[1] != actions._blob(vault, step.after) and _guessed(vault, step, undo.commits):
+                refuse(step, "edited-since")
+                continue
             ops = actions._undo_step(vault, step, tree.read)
             if isinstance(ops, str):
                 refuse(step, "unreadable" if ops == "git-unreadable" else "edited-since")
