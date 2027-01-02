@@ -175,6 +175,9 @@ cd plugin/engine
 - Tests of the helper point it elsewhere with `SCOUT_BUILD_LOCK_DIR`; never
   test against the real lock directory.
 
+Quick check before a push: `scripts/check.py` runs the linters, the generated-file checks and the tests that import or
+name what changed (`scripts/affected-tests.py --direct`); under the lock, `scripts/build-lock.py -- scripts/check.py`.
+
 Which tests to run: `scripts/affected-tests.py [BASE]` prints the engine test
 files a change can reach (relative to `plugin/engine`), or `tests/` when it
 can't be sure, which for most engine changes it can't. `--heuristic` follows

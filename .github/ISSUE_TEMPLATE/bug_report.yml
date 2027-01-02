@@ -1,5 +1,6 @@
 name: Bug report
 description: Report a problem you can reproduce in Scout.
+labels: [bug]
 body:
   - type: markdown
     attributes:
@@ -11,7 +12,7 @@ body:
     id: version
     attributes:
       label: Scout version
-      description: Include the commit if you are running a development checkout.
+      description: Run `scoutctl version`, or look in the Mac app under About Scout. In a development checkout, add the commit.
     validations:
       required: true
   - type: dropdown
@@ -53,6 +54,6 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Relevant log lines
-      description: Include only the lines needed to understand the error. Remove vault contents, personal data, tokens and credentials first.
+      label: Diagnostics or log lines
+      description: "`scoutctl diagnostics` prints a report without vault contents; read it before you paste it. From a log, include only the lines needed to understand the error. Remove vault contents, personal data, tokens and credentials first."
       render: text
