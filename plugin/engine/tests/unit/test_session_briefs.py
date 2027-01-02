@@ -267,3 +267,52 @@ def test_the_commands(vault: Path, tmp_path: Path) -> None:
     run("remove", "acme")
     run("remove", "acme", code=1)
     run("remove", "../x", code=1)
+
+
+def test_what_cannot_be_read_is_skipped_or_held_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(sb.BriefError, match="can't be a brief's name"):
+        sb.add(vault, "No Good", ACME)
+    with pytest.raises(sb.BriefError, match="key: value"):
+        sb.parse("acme", "---\n- Acme\n---\ntext")
+    sb.add(vault, "acme", ACME)
+    (sb.folder(vault) / "link.md").symlink_to(sb.folder(vault) / "acme.md")
+    briefs, problems = sb.load(vault)
+    assert [b.name for b in briefs] == ["acme"] and "can't be read" in problems["link.md"]
+
+    def broken(*_: object) -> None:
+        raise ValueError("no policy")
+
+    monkeypatch.setattr("scout.kb.privacy.load_policy", broken)
+    (closed,) = [x for x in (_fire("Acme") or "").splitlines() if x.startswith("Closed to")]
+    assert NOTE in closed  # a note that can't be labelled counts as private
+
+
+def test_no_vault_means_no_brief(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("SCOUT_MODE", "SCOUT_READER", "CLAUDE_CODE_REMOTE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path / "gone"))
+    assert _fire("Acme") is None
+    res = CliRunner().invoke(app, ["briefs", "list"])
+    assert res.exit_code == 1 and "not a Scout vault" in res.output
+
+
+def test_the_hook_prints_its_json_through_either_entry(vault: Path) -> None:
+    from scout.hooks.__main__ import main
+
+    sb.add(vault, "acme", ACME)
+    payload = {"session_id": "cli", "cwd": "/work/other", "hook_event_name": "UserPromptSubmit", "prompt": "Acme"}
+    res = CliRunner().invoke(app, ["hook", "session-brief"], input=json.dumps(payload))
+    assert res.exit_code == 0 and NOTE in json.loads(res.output)["hookSpecificOutput"]["additionalContext"]
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        assert main(["session-brief"]) == 0  # had already: nothing to print
+
+
+def test_the_list_names_what_is_gone_or_unusable(vault: Path, tmp_path: Path) -> None:
+    file = tmp_path / "beta.md"
+    file.write_text("Read `knowledge-base/topics/gone.md`.\n", encoding="utf-8")
+    res = CliRunner().invoke(app, ["briefs", "add", str(file), "--for", "Beta"])
+    assert res.exit_code == 0 and "gone.md isn't in the vault" in res.output
+    (sb.folder(vault) / "bad.md").write_text("no settings", encoding="utf-8")
+    listed = CliRunner().invoke(app, ["briefs", "list"]).output
+    assert "gone.md isn't in the vault" in listed and "bad.md: not used" in listed

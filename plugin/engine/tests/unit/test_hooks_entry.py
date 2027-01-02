@@ -404,3 +404,14 @@ def test_a_gate_that_cannot_start_never_blocks_every_call_on_windows():
     # except for a hook that times out in Code Mode. Exit 2 still blocks (tried with Claude Code 2.1.358).
     hooks = json.loads((ENGINE.parent / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
     assert [h.get("onFailure") for entry_ in hooks["PreToolUse"] for h in entry_["hooks"]] == ["continue"] * 7
+
+
+@pytest.mark.parametrize("name", sorted(set(HOOKS) - {"pre-tool", "connector-log"}))
+def test_the_cli_command_hands_over_to_the_same_module(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``scoutctl hook <name>`` run directly reaches the module the thin entry runs, and gives back its exit code."""
+    from typer.testing import CliRunner
+
+    from scout.cli import app
+
+    monkeypatch.setattr(f"{HOOKS[name]}.main", lambda: 7)
+    assert CliRunner().invoke(app, ["hook", name]).exit_code == 7
