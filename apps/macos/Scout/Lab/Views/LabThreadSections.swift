@@ -234,11 +234,24 @@ struct LabExperimentRow: View {
 }
 
 /// One entry of "What changed": its day, what happened, a verdict when it has one, and what
-/// it found. With a `ref` the label opens that note in the Knowledge Base.
+/// it found. With a `ref` the label opens that note in the Knowledge Base. An entry with more
+/// to read than its short words opens in place, by a click on them or "Show more".
 struct LabChangeRow: View {
     let line: LabChangeLine
     let now: Date
     let open: (String) -> Void
+    @State private var isOpen: Bool
+
+    /// `isOpen` is for tests, which render an entry already opened.
+    init(line: LabChangeLine, now: Date, isOpen: Bool = false, open: @escaping (String) -> Void) {
+        self.line = line
+        self.now = now
+        self.open = open
+        _isOpen = State(initialValue: isOpen)
+    }
+
+    private var shownLabel: String { isOpen ? line.full?.label ?? line.label : line.label }
+    private var shownHeadline: String? { isOpen ? line.full?.headline ?? line.headline : line.headline }
 
     /// A verdict pill's tone, here and on the findings pane.
     nonisolated static func tone(for verdict: String?) -> DS.PillTone {
@@ -263,12 +276,24 @@ struct LabChangeRow: View {
                         DSPill(verdict, tone: Self.tone(for: verdict))
                     }
                 }
-                if let headline = line.headline {
-                    InlineMarkdownText(headline)
+                if let headline = shownHeadline {
+                    let text = InlineMarkdownText(headline)
                         .font(DS.font(.label))
                         .foregroundStyle(DS.Ink.p2)
                         .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    // Selecting text takes the click, so shortened words open on one instead.
+                    if line.full != nil, !isOpen {
+                        text
+                            .contentShape(Rectangle())
+                            .onTapGesture(perform: toggle)
+                    } else {
+                        text.textSelection(.enabled)
+                    }
+                }
+                if line.full != nil {
+                    Button(isOpen ? LabThreadCopy.showLess : LabThreadCopy.showMore, action: toggle)
+                        .buttonStyle(.ds(.link, size: .small))
+                        .accessibilityLabel("\(isOpen ? LabThreadCopy.showLess : LabThreadCopy.showMore): \(line.label)")
                 }
             }
         }
@@ -281,11 +306,17 @@ struct LabChangeRow: View {
                 .buttonStyle(.ds(.link, size: .small))
                 .accessibilityLabel("Open \(line.label) in the Knowledge Base")
         } else {
-            InlineMarkdownText(line.label)
+            InlineMarkdownText(shownLabel)
                 .font(DS.font(.body, weight: .medium))
                 .foregroundStyle(DS.Ink.p1)
                 .fixedSize(horizontal: false, vertical: true)
+                // Only while it has more to show: once open, a click is for the links in it.
+                .gesture(TapGesture().onEnded(toggle), including: line.full != nil && !isOpen ? .all : .subviews)
         }
+    }
+
+    private func toggle() {
+        withMotion(.easeInOut(duration: 0.15)) { isOpen.toggle() }
     }
 }
 

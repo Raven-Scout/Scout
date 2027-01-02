@@ -152,6 +152,15 @@ struct LabListViewTests {
         }
     }
 
+    /// An entry of "What changed" that has more to read, closed and opened.
+    @Test func rendersAShortenedChangeClosedAndOpen() {
+        let line = LabChangeLine(date: "2026-11-21", label: "Answered Q1: Why?", headline: "It held…", verdict: nil,
+                                 ref: nil, full: LabChangeFull(label: "Answered Q1: Why?", headline: "It held twice."))
+        for isOpen in [false, true] {
+            ViewHost.render(LabChangeRow(line: line, now: Date(), isOpen: isOpen, open: { _ in }))
+        }
+    }
+
     @Test func aMissingThreadIsGone() {
         #expect(LabThreadView.phase(for: LabServiceError.noSuchThread("summary-drift")) == .gone)
         #expect(LabThreadView.phase(for: LabServiceError.failed("lab lock busy")) == .failed("lab lock busy"))

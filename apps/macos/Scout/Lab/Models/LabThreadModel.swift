@@ -299,7 +299,7 @@ nonisolated enum LabThreadModel {
         kindLabel(kind: item.kind, id: item.id, title: item.title)
     }
 
-    private static func kindLabel(kind: String, id: String, title: String) -> String {
+    static func kindLabel(kind: String, id: String, title: String) -> String {
         let lead: String
         switch kind {
         case "question": lead = "Answered \(id)"

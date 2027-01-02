@@ -471,6 +471,54 @@ struct LabThreadModelTests {
                                           headline: "neither tested real pages", verdict: nil, ref: nil))
     }
 
+    /// A run's title and headline are cut by the engine; its timeline entry has the whole words.
+    @Test func aCutRunOpensToItsWholeWords() throws {
+        var doc = try Self.thread()
+        let did = "Read **three** papers. Then compared them with [[cache-review-notes|the cache notes]]."
+        let found = "The `hash` held on every page it was " + String(repeating: "tried on, ", count: 30) + "with no miss."
+        doc.feed = [LabFeedItem(kind: "run", id: "2026-11-22T09:30", title: "Read three papers.",
+                                headline: String(found.replacingOccurrences(of: "`", with: "").prefix(199)) + "…",
+                                verdict: nil, date: "2026-11-22T09:30", ref: nil)]
+        doc.timeline = [LabTimelineEntry(stamp: "2026-11-22 09:30", tag: "research run",
+                                         bullets: ["**Did:** \(did)", "**Found:** \(found)"])]
+        let lines = LabThreadModel.whatChanged(doc)
+        #expect(lines.count == 1)
+        #expect(lines[0].label == "Research run: Read three papers.")
+        #expect(lines[0].headline?.hasSuffix("…") == true)
+        #expect(lines[0].full == LabChangeFull(label: "Research run: \(did)", headline: found))
+
+        // The timeline no longer holds that run: the short words are all there is.
+        doc.timeline = []
+        #expect(LabThreadModel.whatChanged(doc)[0].full == nil)
+    }
+
+    /// A question's answer and an experiment's note open whole, later sentences included.
+    @Test func cutAnswersAndNotesOpenWhole() throws {
+        var doc = try Self.thread()
+        doc.timeline = []
+        doc.feed = [Self.item("question", "Q1", title: "Why?"), Self.item("experiment", "E1")]
+        doc.feed[0].headline = "No."
+        doc.feed[1].headline = "It missed 7 rewrites."
+        let question = try #require(doc.answered.firstIndex { $0.qid == "Q1" })
+        doc.answered[question].note = "No. It missed rewrites that kept their size."
+        let experiment = try #require(doc.experiments.firstIndex { $0.eid == "E1" })
+        doc.experiments[experiment].note = "It missed 7 rewrites. All were short pages."
+        #expect(LabThreadModel.whatChanged(doc).map(\.full) == [
+            LabChangeFull(label: "Answered Q1: Why?", headline: "No. It missed rewrites that kept their size."),
+            LabChangeFull(label: "Experiment E1: Title", headline: "It missed 7 rewrites. All were short pages."),
+        ])
+    }
+
+    /// Nothing offers "Show more" when the short words are the whole of it.
+    @Test func wholeEntriesHaveNothingMoreToShow() throws {
+        #expect(LabThreadModel.whatChanged(try Self.thread()).allSatisfy { $0.full == nil })
+        #expect(!LabThreadModel.saysMore("see [[a-note|the **note**]].", than: "see the note."))
+        #expect(!LabThreadModel.saysMore("another result, and longer", than: "It held."))
+        #expect(!LabThreadModel.saysMore("anything", than: ""))
+        #expect(LabThreadModel.saysMore("It held. Twice.", than: "It held."))
+        #expect(LabThreadModel.saysMore("It held on [page one](https://example.com/a) too", than: "It held on page o…"))
+    }
+
     @Test func historyLineIsOldestFirst() throws {
         var doc = try Self.thread()
         #expect(LabThreadModel.historyLine(doc, calendar: Self.utc) == "History: approved the thread Nov 20")
