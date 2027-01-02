@@ -575,21 +575,25 @@ def _from_index(
 def _matching_lines(text: str, rel: str, terms: Sequence[str]) -> tuple[list[str], list[dict[str, Any]]]:
     """``(terms in the note or its path, its best lines)``: the lines with the most, and the longest, of the terms;
     body lines before frontmatter, whole words before parts of one, then the earliest."""
-    from scout.kb.word_index import fold, start_of
+    from scout.kb.word_index import start_of
 
-    folded = {t: start_of(fold(t)) for t in terms}
-    whole = {t: re.compile(rf"(?<![^\W_]){re.escape(fold(t))}(?![^\W_])") for t in terms}
-    path = fold(rel)
-    matched = {t for t, f in folded.items() if f in path}
+    forms = {t: word_forms.spellings(t) for t in terms}
+    whole = {t: re.compile(rf"(?<![^\W_])(?:{'|'.join(map(re.escape, ways))})(?![^\W_])") for t, ways in forms.items()}
+    starts = {t: tuple(map(start_of, ways)) for t, ways in forms.items()}
+
+    def held(written: Sequence[str]) -> list[str]:
+        return [t for t, ways in starts.items() if any(w in text for w in ways for text in written)]
+
+    matched = set(held(word_forms.spellings(rel)))
     start = _body_start(text)
     scored = []
     for n, line in enumerate(text.split("\n"), 1):
-        low = fold(line)
-        here = [t for t, f in folded.items() if f in low]
+        low = word_forms.spellings(line)
+        here = held(low)
         if not here:
             continue
         matched.update(here)
-        value = sum(len(t) * (2 if whole[t].search(low) else 1) for t in here)
+        value = sum(len(t) * (2 if any(map(whole[t].search, low)) else 1) for t in here)
         scored.append((n < start, -value, n, line))
     best = sorted(scored)[:SNIPPETS_PER_HIT]
     return sorted(matched), [
