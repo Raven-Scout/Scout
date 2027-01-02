@@ -482,9 +482,7 @@ def test_a_linked_file_that_can_run_stays_behind(vault: Path, folder: Path) -> N
 
 
 def test_names_a_disk_or_git_would_mix_up_get_their_own_copies(vault: Path, folder: Path) -> None:
-    _put(
-        folder, {"Lists/Ideas [old].md": "1", "Lists/ideas  .md": "2", "Lists/Ideas  .md": "3", "é" * 100 + ".md": "4"}
-    )
+    _put(folder, {"Lists/Ideas [old].md": "1", "Lists/ideas .md": "2", "Lists/Ideas  .md": "3", "é" * 100 + ".md": "4"})
     _import(vault, folder)
     copies = [p.relative_to(vault).as_posix() for p in (vault / INTO).rglob("*.md")]
     assert len(copies) == 9 and len({c.casefold() for c in copies}) == 9

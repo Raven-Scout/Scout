@@ -438,7 +438,7 @@ def test_a_second_person_gets_a_file_name_of_their_own(vault: Path) -> None:
 
 
 def test_two_files_that_would_be_called_the_same_are_refused(vault: Path) -> None:
-    put(vault, {TALK.replace("sam-rivera", "Sam-Rivera").replace(".md", ".MD"): "x\n", f"{KB}a.md": "x\n"})
+    put(vault, {TALK.replace("sam-rivera", "sam--rivera").replace(".md", ".MD"): "x\n", f"{KB}a.md": "x\n"})
     out = report(vault)
     assert out.refused is not None and out.refused.code == "taken"
 
