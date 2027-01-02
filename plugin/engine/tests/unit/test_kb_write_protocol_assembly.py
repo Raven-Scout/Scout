@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 
 from scout.action_items.precommit import SECTION_ORDER
+from scout.kb.ontology import KnowledgeGraph
 from scout.scripts.bootstrap import BootstrapConfig, _assemble
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+SCHEMA = PLUGIN_ROOT / "engine" / "scout" / "kb" / "schema.yaml"
 
 
 def _cfg(tmp_path: Path) -> BootstrapConfig:
@@ -88,3 +90,51 @@ def test_briefing_writes_context_to_the_note(tmp_path: Path) -> None:
     assert "Context lives in the item's own note" in text
     assert "write or update the topic/project note and link it" not in text
     assert "a re-tag renames the note" in text.lower()
+
+
+@pytest.mark.parametrize("kind", ["SKILL", "DREAMING", "RESEARCH"])
+def test_every_brain_says_how_to_write_the_properties_the_graph_reads(kind: str, tmp_path: Path) -> None:
+    """A participant with a role in the same item, or a plain name for someone who has a note, links nobody."""
+    text = _assemble(_cfg(tmp_path / "Scout"), kind)
+    section = text[text.index("### Properties that link a note") :]
+    section = section[: section.index("### Rules")]
+    for prop in ("participants", "project", "parent", "related"):
+        assert f"**`{prop}`**" in section
+    assert '"[[people/<slug>|<Full Name>]]"' in section
+    assert "nothing else in the item" in section
+    assert "scoutctl kb name-lookup" in section
+    assert "Leave out a property" in section
+    assert "That index needs frontmatter too (`kind: index`)" in section
+
+
+def test_notes_written_the_way_the_protocol_says_are_linked(tmp_path: Path) -> None:
+    """Each form the section gives, read by the graph itself; an index with no frontmatter would drop ``parent``."""
+    kb = tmp_path / "knowledge-base"
+    notes = {
+        "people/ada-example.md": "---\nname: Ada Example\ntype: person\n---\n",
+        "people/bo-sample.md": "---\nname: Bo Sample\ntype: person\n---\n",
+        "projects/orchard/orchard.md": "---\nname: Orchard\ntype: project\n---\n",
+        "topics/fruit/fruit.md": "---\nkind: index\n---\n# Fruit\n",
+        "topics/fruit/apples.md": (
+            '---\ndomain: fruit\nparent: "[[topics/fruit/fruit]]"\nproject:\n  - "[[projects/orchard/orchard]]"\n'
+            'related:\n  - "[[sources/2026-03/2026-03-08-kickoff]]"\n---\n'
+        ),
+        "sources/2026-03/2026-03-08-kickoff.md": (
+            '---\nkind: meeting\ndate: 2026-03-08\nparticipants:\n  - "[[people/ada-example|Ada Example]]"\n'
+            '  - Bo Sample\n  - Nobody Known\nproject: "[[projects/orchard/orchard]]"\n---\n'
+        ),
+    }
+    for rel, text in notes.items():
+        (kb / rel).parent.mkdir(parents=True, exist_ok=True)
+        (kb / rel).write_text(text, encoding="utf-8")
+    graph = KnowledgeGraph(str(SCHEMA), str(kb), vault=tmp_path).load()
+    topic, source = "knowledge-base/topics/fruit/apples.md", "knowledge-base/sources/2026-03/2026-03-08-kickoff.md"
+    links = {(r["source"], r["type"], r["target"]) for r in graph.note_relationships}
+    assert {link for link in links if link[1] in {"attended_by", "about", "part_of"}} == {
+        (source, "attended_by", "Ada Example"),
+        (source, "attended_by", "Bo Sample"),
+        (source, "about", "Orchard"),
+        (topic, "about", "Orchard"),
+        (topic, "part_of", "knowledge-base/topics/fruit/fruit.md"),
+    }
+    assert (topic, "relates_to", source) in links

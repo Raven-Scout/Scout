@@ -151,6 +151,10 @@ as_of: 2026-03-14
 <optional: dated bullets of how the understanding or decision changed, newest first>
 ```
 
+A note in `topics/<domain>/` has `parent: "[[topics/<domain>/<domain>]]"` in place of `project:`. If it
+bears on particular projects, it has both, with `project:` as a list. The knowledge graph reads these
+properties, so each value is one quoted wikilink and nothing else.
+
 The same no-narration rule applies here. "Verified 2026-03-10 by reading `code.py` at `main`" is
 a citation, so keep it as a short trailing link. It is not a paragraph of method.
 
@@ -162,6 +166,9 @@ stopped mattering stay here; they don't clutter the page. Past 50 KB, move the o
 `<name>-decisions-YYYY.md`.
 
 ## Domain index — `topics/<domain>/<domain>.md` (cross-project domains only)
+
+Frontmatter with at least `kind: index`: the knowledge graph skips a note that has none, and every
+`parent:` naming it then links nothing. Add it to an index that lacks it.
 
 A short intro line, then every topic note in the folder grouped under 3–6 plain headings, one line
 each saying what the note answers. Link it from `[[topics]]`. A topic domain must not share a
