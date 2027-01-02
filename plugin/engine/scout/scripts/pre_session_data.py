@@ -60,6 +60,8 @@ PR_LIST_LIMIT = 10
 # fetched here (#404).
 REVIEW_REQUEST_LIMIT = 50
 KB_HEAD_SCAN_LINES = 5
+MAINTAINER_ROWS = 15
+MAINTAINER_DEADLINE_S = 25.0
 
 # Match the bash find filter: skip */ontology/* and *archive*.
 _SKIP_PATH_FRAGMENTS = ("/ontology/", "archive", "/from-agents/")  # from-agents: agents' accepted text (#550 V4b2)
@@ -117,6 +119,10 @@ class SessionContext:
     git_recent: list[dict[str, Any]] = field(default_factory=list)
     # {path: {"last_updated": ..., "visibility": "normal" | "private"}}
     kb_file_dates: dict[str, dict[str, str]] = field(default_factory=dict)
+    # What waits on the owner in the public repositories they maintain (scout.maintainer.fetch), briefings and
+    # consolidations only: {"rows": [...], "total", "elsewhere", "problems"}; titles are contributors' text. {} when
+    # GitHub isn't connected or it couldn't be read.
+    maintainer_waiting: dict[str, Any] = field(default_factory=dict)
     pr_authored: list[dict] = field(default_factory=list)
     pr_review_requested: list[dict] = field(default_factory=list)
     # One row per task entity that isn't finished: its frontmatter fields, "path" and "visibility".
@@ -373,6 +379,29 @@ def get_pr_review_requested() -> list[dict]:
     )
 
 
+def get_maintainer_waiting(scout_dir: Path, session_type: str, now: datetime) -> dict[str, Any]:
+    """What waits on the owner in the repositories setup asked for, the public ones they can merge in.
+
+    Only repositories the owner named: a run never goes looking for more. {} on any failure, with a line on stderr.
+    """
+    from scout import typed_config
+    from scout.maintainer import fetch
+    from scout.maintainer.cli import configured_repos
+
+    if not any(t in session_type for t in ("briefing", "consolidation")):
+        return {}
+    try:
+        enabled = typed_config.load(scout_dir).get_list("connectors.enabled")
+        repos = configured_repos(scout_dir) if "github" in enabled else []
+        if not repos:
+            return {}
+        report = fetch.read_waiting(repos, now=now, public_only=True, deadline_s=MAINTAINER_DEADLINE_S)
+    except Exception as exc:  # noqa: BLE001 - never block a session
+        print(f"pre-session-data: the maintainer list failed ({type(exc).__name__})", file=sys.stderr)
+        return {}
+    return report.to_json(now, limit=MAINTAINER_ROWS) if report.repos else {}
+
+
 def _graph(scout_dir: Path, reader: str | None) -> Any | None:
     """The labelled knowledge graph, or None for a reader that sees nothing, no KB, or any failure."""
     from scout.kb.read import load_graph
@@ -571,6 +600,9 @@ def gather(
         kb_file_dates=kb_dates,
         pr_authored=[] if notes_only else get_pr_authored(),
         pr_review_requested=[] if notes_only else get_pr_review_requested(),
+        maintainer_waiting=get_maintainer_waiting(target, session_type, now_dt.astimezone(tz))
+        if full and not notes_only
+        else {},
         personal_tasks=personal_tasks,
         linear_own_activity=linear_rows,
         linear_own_activity_since=linear_since,
@@ -849,6 +881,7 @@ __all__ = [
     "get_past_due_tasks",
     "get_personal_tasks",
     "get_pr_authored",
+    "get_maintainer_waiting",
     "get_pr_review_requested",
     "get_red_project_channels",
     "get_surface_triggers",

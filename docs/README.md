@@ -15,6 +15,7 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 | [Importing notes](importing-notes.md) | Bring an Obsidian vault or a folder of Markdown notes into Scout. |
 | [Query CLI](query-cli.md) | Command-line queries against the knowledge base. |
 | [Runtimes](runtimes.md) | Runtime choices and how Scout launches work. |
+| [For open source maintainers](open-source-maintainers.md) | What waits on you in your GitHub projects, with only a GitHub sign-in. |
 | [Environment reference](reference/environment.md) | Configuration and environment variables. |
 | [Design and implementation history](superpowers/README.md) | Design notes, plans, and follow-ups. |
 | [Website](index.html) | Landing page, [styles](site.css), [scripts](site.js), [privacy policy](privacy.html) and [terms](terms.html). |

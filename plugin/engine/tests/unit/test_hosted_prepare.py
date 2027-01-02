@@ -475,7 +475,13 @@ def test_the_session_context_holds_only_what_the_briefing_uses(vault: Path, tmp_
     context = _json(tmp_path / "out" / "session-context.json")
     lines = (tmp_path / "out" / "session-context.json").read_text(encoding="utf-8").splitlines()
     assert len(lines) < 60, "one line per entry: the agent reads the whole file"
-    unavailable = {"pr_authored", "pr_review_requested", "linear_own_activity", "linear_assigned_due"}
+    unavailable = {
+        "pr_authored",
+        "pr_review_requested",
+        "maintainer_waiting",
+        "linear_own_activity",
+        "linear_assigned_due",
+    }
     assert {k for k, v in context.items() if v == "unavailable"} == unavailable
     assert set(context) - unavailable == {
         "generated_at",

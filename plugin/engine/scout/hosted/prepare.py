@@ -61,7 +61,13 @@ _CONTEXT = (
 )
 _FROM_THE_GRAPH = ("surface_triggers", "red_project_channels", "people_context", "personal_tasks")
 # What the laptop looks up with gh and a Linear key. Neither is here, and an empty list would read as "none open".
-_UNAVAILABLE = ("pr_authored", "pr_review_requested", "linear_own_activity", "linear_assigned_due")
+_UNAVAILABLE = (
+    "pr_authored",
+    "pr_review_requested",
+    "maintainer_waiting",
+    "linear_own_activity",
+    "linear_assigned_due",
+)
 
 _IN_THE_LISTS = ("task", "project", "person")  # the types of note session-context.json is made from
 _SAYS_IT_IS_ONE = re.compile(rf"^type:\s*[\"']?(?:{'|'.join(_IN_THE_LISTS)})[\"']?\s*(?:#.*)?$", re.IGNORECASE)
