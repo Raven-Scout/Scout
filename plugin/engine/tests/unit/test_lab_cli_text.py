@@ -54,6 +54,17 @@ def test_list_and_show_print_text(vault: Path) -> None:
     assert lines[2].startswith("open 2 · answered 2 · experiments 2 · unanswered comments ")
 
 
+def test_list_says_when_there_are_no_threads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("SCOUT_READER", raising=False)
+    monkeypatch.delenv("SCOUT_MODE", raising=False)
+    listed = _run("list")
+    assert listed.exit_code == 0, listed.output
+    assert listed.stdout == "(no lab threads)\n"
+    as_json = _run("list", "--json")
+    assert json.loads(as_json.stdout)["threads"] == []
+
+
 def test_show_prints_each_problem_with_its_line(vault: Path) -> None:
     front = paths.front_page(vault, SLUG)
     front.write_text(front.read_text("utf-8") + "\n## Stray section\nnot part of the format\n", "utf-8")

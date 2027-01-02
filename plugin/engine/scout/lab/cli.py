@@ -151,6 +151,8 @@ def cli_list(
     if as_json:
         _dump(doc)
         return
+    if not doc["threads"]:
+        typer.echo("(no lab threads)")
     for t in doc["threads"]:
         typer.echo(f"{t['slug']}\t{t['status']}\t{t['title']}")
 
