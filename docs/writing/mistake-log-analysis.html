@@ -17,7 +17,7 @@
   "headline": "297 logged mistakes from an unattended Claude Code agent, classified",
   "description": "Scout logged 297 of its own mistakes over seven and a half months of unattended runs. Every entry was classified against a fixed rubric.",
   "datePublished": "2026-11-25",
-  "dateModified": "2026-12-09",
+  "dateModified": "2027-01-01",
   "image": "https://raven-scout.github.io/Scout/assets/og.png",
   "mainEntityOfPage": "https://raven-scout.github.io/Scout/writing/mistake-log-analysis.html",
   "author": {"@type": "Organization", "name": "Raven Scout", "url": "https://raven-scout.github.io/Scout/"},
@@ -113,8 +113,8 @@
   .units .c-abs { fill: var(--c-abs); } .units .c-ta { fill: var(--c-tool); } .units .c-none { fill: var(--line-2); }
   .units .back { fill: var(--g-bad); } .units .held { fill: none; stroke: var(--line-2); stroke-width: 1.3; }
   .unitwrap[data-show]:not([data-show="all"]) .u { opacity: .12; }
-  .unitwrap[data-show="ins"] .c-ins, .unitwrap[data-show="judg"] .c-judg, .unitwrap[data-show="code"] .c-code,
-  .unitwrap[data-show="abs"] .c-abs, .unitwrap[data-show="ta"] .c-ta { opacity: 1; }
+  .unitwrap[data-show="ins"] .u.c-ins, .unitwrap[data-show="judg"] .u.c-judg, .unitwrap[data-show="code"] .u.c-code,
+  .unitwrap[data-show="abs"] .u.c-abs, .unitwrap[data-show="ta"] .u.c-ta { opacity: 1; }
   .unitwrap .says { margin: 14px 0 0; font-size: 15px !important; line-height: 1.5 !important; color: var(--ink-2); min-height: 3em; }
   .unitwrap .says span { display: none; }
   .unitwrap[data-show="all"] .says .s-all, .unitwrap[data-show="ins"] .says .s-ins, .unitwrap[data-show="judg"] .says .s-judg,
@@ -547,7 +547,7 @@
 
   <div class="stats">
     <div><b>22%</b><span>were the model making something up</span></div>
-    <div><b>2% → 83%</b><span>caught by the agent itself, April to October</span></div>
+    <div><b>2% → 83%</b><span>caught by the agent itself, April to October. November fell back to 31%</span></div>
     <div><b>36%</b><span>of shipped fixes didn't hold</span></div>
     <div><b>64 days</b><span>the longest a failure went unnoticed</span></div>
   </div>
@@ -745,7 +745,7 @@
 <text class="lab agent sub2" x="532" y="179.3">the agent's runs</text>
 <line class="base" x1="40" x2="520" y1="226.0" y2="226.0"/>
 </svg>
-    <figcaption>November covers the 1st to the 22nd. July has five entries because the review lane was dead (see above). The rest of each month is "unclear".</figcaption>
+    <figcaption>November covers the 1st to the 22nd. July has five entries. The review lane was dead that month (see above), but it was dead in August too, which has 61, so that can't be the whole reason. The rest of each month is "unclear".</figcaption>
   </figure>
 
   <p>In April essentially every mistake landed in front of me first, and I was the one who noticed. By October the agent's own review runs caught 83%, and only about a third had reached me by the time they were caught. That's the result I'm proudest of, and it's real. It needs three qualifications.</p>
@@ -965,7 +965,7 @@
   <p>At catching mistakes, clearly. At not making them, there's no evidence either way, and the warning signs point the wrong way.</p>
 
   <div class="score">
-    <div class="row good"><div class="g">Strong</div><div><b>Catching its own mistakes</b><span>From 2% of entries in April to 83% in October.</span></div></div>
+    <div class="row good"><div class="g">Strong</div><div><b>Catching its own mistakes</b><span>From 2% of entries in April to 83% in October, then 31% of November's 13.</span></div></div>
     <div class="row mid"><div class="g">Mixed</div><div><b>Catching them before they reach me</b><span>Mistakes that reached me fell from 98% to 35% by October, then rose to 77% in November. Of the agent's 140 catches, only 40 were clearly before they reached me.</span></div></div>
     <div class="row mid"><div class="g">Mixed</div><div><b>Catching what matters</b><span>87% of plumbing problems, 55% of content mistakes, in the latest months.</span></div></div>
     <div class="row na"><div class="g">Unproven</div><div><b>Making fewer mistakes</b><span>No denominator. The repeat rate went from 9% to 15%.</span></div></div>
@@ -976,6 +976,7 @@
   </div>
 
   <p>The pattern is the same one I found when I <a href="knowledge-graph-dynamics.html">rebuilt the agent's knowledge graph from its history</a>. The agent does well what it is explicitly told to check, and it can be told to check a great deal. What it doesn't do is notice what nobody told it to look at: a lane that went quiet, a fix that quietly stopped working, a claim that was never re-read. Those are the failures that cost the most, here and there.</p>
+  <p>A log of caught mistakes can't say how many went uncaught. For that I later <a href="knowledge-base-accuracy.html">checked 240 random claims against their sources</a>. About five in six were fully right.</p>
 
   <h2>What I'd do differently from day one</h2>
   <ul>
@@ -1048,7 +1049,7 @@
       <li><b>The classifier is a model too.</b> The blind check agreed on 93% of fields. I didn't hand-check all 297.</li>
       <li><b>Some entries are vague.</b> 12 were too thin to classify without guessing. 60 left who caught it or whether it reached me unclear.</li>
       <li><b>The log is not a census,</b> and its thoroughness changed over time. Counts across months compare logging as much as mistakes.</li>
-      <li><b>July is nearly empty for a reason.</b> The evening review lane, which does most of the self-review, produced nothing from early July to 4 September. I can't separate fewer mistakes from nothing writing them down.</li>
+      <li><b>July is nearly empty, and I can't fully explain it.</b> The evening review lane, which does most of the self-review, produced nothing from early July to 4 September. But August has 61 entries under the same conditions. I can't separate fewer mistakes from nobody writing them down. <em>(Corrected on 1 January 2027: this page used to give the dead lane as the whole reason.)</em></li>
       <li><b>The period chart at the top is derived.</b> Per-period counts are the unique whole numbers that reproduce the published totals per cause and shares per period.</li>
       <li><b>One user, one setup.</b> Your mix will differ.</li>
     </ul>
