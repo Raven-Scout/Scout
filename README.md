@@ -313,7 +313,7 @@ starts a few extra evening-review or research runs when your budget allows.
 | When | Run | What it does |
 |---|---|---|
 | 08:00 weekdays · 08:30 weekends | **Morning briefing** | Reads every connected tool and the knowledge base, cross-checks them, and writes today's action items. |
-| 11:00 · 13:00 · 17:00 · 19:00 weekdays | **Consolidation** | Looks only at what changed since the last run (a reply, a merged pull request, a moved meeting) and updates the list. |
+| 13:00 · 17:00 · 19:00 weekdays | **Consolidation** | Looks only at what changed since the last run (a reply, a merged pull request, a moved meeting) and updates the list. |
 | 14:00 weekdays | **Research** | Answers your comments in the Lab, then moves one or two of your approved research threads forward from the web, docs and your tools. |
 | 18:30 · 22:00 daily, and 07:00 weekends | **Dreaming** | Processes your feedback, logs mistakes and improves Scout's own instructions; each change shows up in the app's Changes tab. |
 | Whenever you like | **You, in Claude Code** | `/scout-work`, `/scout-plan`, `/scout-ask` and `/scout-status`. See [commands](#commands). |
@@ -486,9 +486,26 @@ and Calendar, so most people shouldn't. For anything else, start with `scoutctl 
 </details>
 
 <details>
+<summary><b>How do I back it up, or move to a new computer?</b></summary>
+
+`scoutctl backup create` writes your Scout folder to one checked file, without your keys and sign-ins. On the new
+computer the installer takes that file, sets everything up and lists what to sign in to again. See
+[Back up Scout, or move it](docs/moving-computers.md).
+</details>
+
+<details>
+<summary><b>Can I pause it, or remove it?</b></summary>
+
+Yes, both from a terminal. `scoutctl pause` stops every run until you run `scoutctl resume`, or until a date you give it
+(`scoutctl pause --until 2027-01-05`). `scoutctl uninstall` shows what it will remove, asks, then stops the scheduled jobs
+and takes Scout off your computer. It never deletes your Scout folder: every note stays.
+</details>
+
+<details>
 <summary><b>Do I need Obsidian?</b></summary>
 
 No. The knowledge base is plain Markdown with `[[wikilinks]]`. Obsidian gives you a graph view, but any editor works.
+If you already have notes there, `scoutctl kb import <folder>` [copies them in](docs/importing-notes.md).
 </details>
 
 <details>

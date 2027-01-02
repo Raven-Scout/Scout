@@ -647,19 +647,25 @@ def _head(vault: Path) -> str | None:
     return out.stdout.strip() or None if out.returncode == 0 else None
 
 
-def git_safe_commit(vault: Path, message: str, rel_paths: list[str]) -> str:
+def git_safe_commit(vault: Path, message: str, rel_paths: list[str], *, lint_override: str | None = None) -> str:
     """Commit ``rel_paths`` with the vault's own helper; the new HEAD, or ``RetitleError`` when none landed.
+
+    ``lint_override`` is the reason logged for passing the size and line checks (never the privacy ones).
 
     Success is HEAD moving, not the helper's words: it reports ``committed
     <sha>`` on stderr, and an exit code alone can't say whether a commit
     landed before a later step failed. The helper leads its own session, so a
     timeout stops it and its ``git`` children together (raising
-    :class:`CommitTimedOut`); the caller then reads HEAD.
+    :class:`CommitTimedOut`); the caller then reads HEAD. The helper commits in
+    ``SCOUT_DATA_DIR`` before its own vault, so it is given ``vault`` there: the
+    caller's may name another one (``--repo``).
     """
     before = _head(vault)
+    override = ["--lint-override", lint_override] if lint_override else []
     proc = subprocess.Popen(
-        [str(vault / COMMIT_HELPER), message, *rel_paths],
+        [str(vault / COMMIT_HELPER), *override, message, *rel_paths],
         cwd=vault,
+        env={**os.environ, "SCOUT_DATA_DIR": str(vault)},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

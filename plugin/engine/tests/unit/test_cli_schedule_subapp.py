@@ -17,7 +17,7 @@ def test_schedule_list_shows_all_default_slots():
     result = runner.invoke(app, ["schedule", "list"])
     assert result.exit_code == 0, result.stdout + result.stderr
     assert "morning-briefing" in result.stdout
-    assert "morning-consolidation" in result.stdout
+    assert "midday-consolidation" in result.stdout
     assert "dreaming-evening" in result.stdout
     assert "research" in result.stdout
 
@@ -32,7 +32,7 @@ def test_schedule_list_json_emits_full_slot_records():
 
     data = json.loads(result.stdout)
     assert isinstance(data, list)
-    assert len(data) == 10  # default schedule.yaml ships 10 slots
+    assert len(data) == 9  # default schedule.yaml ships 9 slots
 
     # Sorted alphabetically by slot_key.
     keys = [s["key"] for s in data]
@@ -245,7 +245,7 @@ def test_list_upcoming_window_zero_returns_empty_array():
 
 
 def test_list_upcoming_large_window_returns_all_slots():
-    """With a 200h window (~8 days), all 10 default slots should appear."""
+    """With a 200h window (~8 days), all 9 default slots should appear."""
     result = runner.invoke(app, ["schedule", "list-upcoming", "--window", "200"])
     assert result.exit_code == 0
     records = json.loads(result.stdout)
@@ -253,7 +253,6 @@ def test_list_upcoming_large_window_returns_all_slots():
     expected_keys = {
         "morning-briefing",
         "weekend-briefing",
-        "morning-consolidation",
         "midday-consolidation",
         "afternoon-consolidation",
         "evening-consolidation",

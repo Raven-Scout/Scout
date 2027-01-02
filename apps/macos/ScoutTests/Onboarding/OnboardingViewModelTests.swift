@@ -84,11 +84,13 @@ struct OnboardingViewModelTests {
                makeInstaller: @escaping (@escaping @Sendable (InstallProgress) -> Void) -> EngineInstaller? = { _ in nil },
                handoff: @escaping @MainActor (String) throws -> Void = { _ in },
                openURL: @escaping @MainActor (URL) -> Void = { _ in },
-               appVault: URL? = nil, authorDefaults: UserDefaults? = nil) -> OnboardingViewModel {
+               appVault: URL? = nil, authorDefaults: UserDefaults? = nil,
+               signInLauncher: any LineProcessLaunching = ScriptedLauncher(lines: [])) -> OnboardingViewModel {
         let l = layout ?? self.layout
         return OnboardingViewModel(engineState: engineState, layout: l, release: release, runner: runner,
                                    prerequisites: checker(runner, layout: l, resolve: resolve), makeInstaller: makeInstaller,
-                                   handoff: handoff, openURL: openURL, appVault: appVault, authorDefaults: authorDefaults, onFinished: {})
+                                   handoff: handoff, openURL: openURL, appVault: appVault, authorDefaults: authorDefaults,
+                                   signInLauncher: signInLauncher, onFinished: {})
     }
 
     // MARK: step machine
@@ -169,6 +171,8 @@ struct OnboardingViewModelTests {
     @Test func backStepsDownAndStopsAtWelcome() {
         let m = model()
         m.step = .identity
+        m.back()
+        #expect(m.step == .firstLook)
         m.back()
         #expect(m.step == .engine)
         m.step = .welcome
@@ -300,6 +304,59 @@ struct OnboardingViewModelTests {
         #expect(ran.all.isEmpty)
         m.installClaudeCode()
         #expect(m.lastError?.contains("not authorized") == true)
+    }
+
+    // MARK: sign-in in the browser
+
+    private func signedOutModel(_ launcher: ScriptedLauncher, signedInAfter: Bool, engineState: EngineState,
+                                handoff: @escaping @MainActor (String) throws -> Void) -> OnboardingViewModel {
+        let runner = RuleBasedRunner()
+        runner.on(tool: "c", prefix: ["--version"], stdout: "2.1.259 (Claude Code)\n")
+        runner.on(tool: "c", prefix: ["auth", "status"], stdout: #"{"loggedIn": \#(signedInAfter)}"#, exit: signedInAfter ? 0 : 1)
+        let m = model(engineState: engineState, runner: runner, resolve: { _ in "/c" }, handoff: handoff, signInLauncher: launcher)
+        m.prerequisites = Prerequisites(claude: .installed(path: URL(fileURLWithPath: "/c"), version: nil), auth: .signedOut,
+                                        git: .present(URL(fileURLWithPath: "/usr/bin/git")), uv: .missing)
+        m.step = .connectors
+        return m
+    }
+
+    @Test func onceTheEngineIsInstalledSignInNeedsNoTerminal() async {
+        let ran = Recorder<String>()
+        let launcher = ScriptedLauncher(lines: [
+            #"{"schema_version":1,"event":"waiting_for_browser"}"#,
+            #"{"schema_version":1,"event":"done","ok":true,"reason":"ok","message":"Signed in.","renewed":true,"login":{"method":"claude.ai","logged_in":true}}"#,
+        ])
+        let m = signedOutModel(launcher, signedInAfter: true, engineState: .managed(install, vaultBootstrapped: false),
+                               handoff: { ran.append($0) })
+        await m.signInWithBrowser()
+        #expect(launcher.launched?.arguments == ClaudeSignInService.Command.login.arguments + ["--claude-bin", "/c"])
+        #expect(ran.all.isEmpty)
+        #expect(m.claudeSignIn.flow == .login)
+        #expect(!m.isSignedOut)
+    }
+
+    @Test func aCancelledBrowserSignInStaysSignedOutAndSaysSo() async {
+        let ran = Recorder<String>()
+        let launcher = ScriptedLauncher(lines: [ScriptedLineProcess.cancelledLine], exit: 1)
+        let m = signedOutModel(launcher, signedInAfter: false, engineState: .managed(install, vaultBootstrapped: false),
+                               handoff: { ran.append($0) })
+        await m.signInWithBrowser()
+        guard case .failed(let problem)? = m.claudeSignIn.result else { Issue.record("no problem shown"); return }
+        #expect(problem.title == "Sign-in cancelled")
+        #expect(m.isSignedOut)
+        #expect(ran.all.isEmpty)
+        ViewHost.render(SetupSignInRow(model: m, text: "Sign in to Claude first."), size: CGSize(width: 600, height: 240))
+        m.signIn()                         // the way out the row then offers
+        #expect(ran.all == [ClaudeCodeCLI.loginCommand(claude: URL(fileURLWithPath: "/c"))])
+    }
+
+    @Test func withoutAnEngineTheBrowserSignInUsesTerminal() async {
+        let ran = Recorder<String>()
+        let launcher = ScriptedLauncher(lines: [])
+        let m = signedOutModel(launcher, signedInAfter: false, engineState: .notInstalled, handoff: { ran.append($0) })
+        await m.signInWithBrowser()
+        #expect(launcher.launched == nil)
+        #expect(ran.all == [ClaudeCodeCLI.loginCommand(claude: URL(fileURLWithPath: "/c"))])
     }
 
     // MARK: prerequisites polling
@@ -476,6 +533,7 @@ struct OnboardingViewModelTests {
         defer { try? FileManager.default.removeItem(at: f.layout.home) }
         let m = engineModel(support, f, engineState: .managed(install, vaultBootstrapped: false))
         m.step = .identity
+        m.back()   // the first look
         m.back()
         #expect(m.step == .engine)
         #expect(!m.canContinue)
@@ -928,7 +986,7 @@ struct OnboardingViewModelTests {
         empty.on(tool: "scoutctl", prefix: ["schedule", "list"], stdout: "[]")
         let m = model(engineState: .managed(install, vaultBootstrapped: true), runner: empty)
         await m.runFirstBriefing()
-        #expect(m.lastError?.contains("No briefing slot") == true)
+        #expect(m.lastError?.contains("no briefing") == true)
         #expect(empty.calls(to: "scoutctl").count == 1)
 
         let failing = RuleBasedRunner()

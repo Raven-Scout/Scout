@@ -124,7 +124,7 @@ struct EngineInstallerTests {
     /// Final review C1: Claude Code only accepts a directory marketplace that
     /// has `.claude-plugin/marketplace.json`. A bundle without one (what
     /// `git archive HEAD:plugin` alone produced in the monorepo) fails at
-    /// "Register with Claude Code" on a clean Mac — and nothing is recorded.
+    /// "Add Scout to Claude Code" on a clean Mac — and nothing is recorded.
     @Test func registrationFailsWhenTheBundleIsNotADirectoryMarketplace() async throws {
         let f = try fixture(withMarketplace: false)
         defer { try? fm.removeItem(at: f.layout.home) }

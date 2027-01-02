@@ -523,3 +523,28 @@ def test_a_note_whose_name_and_text_are_decomposed_is_found(vault: Path, asked: 
     rel = unicodedata.normalize("NFD", f"knowledge-base/topics/{asked}.md")
     _note(vault, rel, unicodedata.normalize("NFD", f"# Topic\n新{asked}書\n"))
     assert _paths(_search(vault, asked)) == [rel]
+
+
+@pytest.mark.parametrize(
+    ("asked", "line"),
+    [
+        ("strasse", "in der Straße"),
+        ("mueller", "Herr Müller kommt"),
+        ("Müller", "Herr Mueller kommt"),
+        ("елка", "новая ёлка"),
+        ("отчет", "отчёт готов"),
+        ("lodz", "biuro Łódź"),
+    ],
+)
+def test_a_word_is_found_however_its_accents_are_typed(vault: Path, asked: str, line: str) -> None:
+    rel = "knowledge-base/topics/asked.md"
+    _note(vault, rel, f"# Topic\n{line}\n")
+    out, indexed = _counted(lambda: _search(vault, asked))
+    assert indexed is not None and _paths(out) == [rel]
+    assert out.results[0]["matched_terms"] == [asked.lower()] and out.results[0]["snippets"]
+
+
+def test_a_page_is_found_by_its_name_with_the_umlaut_spelled_out(vault: Path) -> None:
+    _note(vault, "knowledge-base/people/jm.md", "---\nname: Jürgen Müller\n---\n# J\n")
+    _note(vault, "knowledge-base/topics/notes.md", "# Notes\nMüller, Müller, Müller and Jürgen.\n")
+    assert _paths(_search(vault, "juergen mueller"))[0] == "knowledge-base/people/jm.md"

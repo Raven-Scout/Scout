@@ -18,7 +18,6 @@ from scout.scripts import schedule_snapshot as snap
 _EXPECTED_SLOT_KEYS = [
     "morning-briefing",
     "weekend-briefing",
-    "morning-consolidation",
     "midday-consolidation",
     "afternoon-consolidation",
     "evening-consolidation",
@@ -58,11 +57,11 @@ def test_build_snapshot_has_v1_schema_and_all_slots():
     assert keys == _yaml_slot_keys()
 
 
-def test_build_snapshot_contains_all_10_slots():
-    """Lock in the exact 10-slot roster that scout-app must reflect."""
+def test_build_snapshot_contains_all_9_slots():
+    """Lock in the exact 9-slot roster that scout-app must reflect."""
     s = snap.build_snapshot()
     keys = [slot["key"] for slot in s["slots"]]
-    assert len(s["slots"]) == 10
+    assert len(s["slots"]) == 9
     assert keys == _EXPECTED_SLOT_KEYS
 
 
@@ -215,7 +214,7 @@ def test_main_writes_target_with_flag(tmp_path):
     assert target.exists()
     parsed = json.loads(target.read_text())
     assert parsed["schema_version"] == 1
-    assert len(parsed["slots"]) == 10
+    assert len(parsed["slots"]) == 9
 
 
 def test_main_check_mode_returns_zero_when_in_sync(tmp_path):

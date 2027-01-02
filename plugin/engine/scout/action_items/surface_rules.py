@@ -178,6 +178,11 @@ def evaluate(task: dict[str, Any], today: _dt.date) -> dict[str, Any] | None:
     return row
 
 
+def finished(task: dict[str, Any]) -> bool:
+    """Whether the task's ``status`` is one of :data:`TERMINAL`."""
+    return str(task.get("status") or "").strip().lower() in TERMINAL
+
+
 def surface_triggers(tasks: list[dict[str, Any]], today: _dt.date) -> dict[str, Any]:
     """The digest for the session context: ``{"date", "live", "judge", "muted", "counts", "truncated"}``.
 
@@ -185,7 +190,7 @@ def surface_triggers(tasks: list[dict[str, Any]], today: _dt.date) -> dict[str, 
     ``visibility``); a task in a terminal status is skipped."""
     found: dict[str, list[dict[str, Any]]] = {"live": [], "judge": [], "muted": []}
     for task in tasks:
-        if str(task.get("status") or "").strip().lower() in TERMINAL:
+        if finished(task):
             continue
         try:
             row = evaluate(task, today)
@@ -210,4 +215,4 @@ def surface_triggers(tasks: list[dict[str, Any]], today: _dt.date) -> dict[str, 
     }
 
 
-__all__ = ["evaluate", "surface_triggers", "window_days"]
+__all__ = ["evaluate", "finished", "surface_triggers", "window_days"]

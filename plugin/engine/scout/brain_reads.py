@@ -740,12 +740,19 @@ def _clean_file(raw: Mapping[str, Any], names: Collection[str]) -> dict[str, Any
 
 
 def known_modes(vault: Path) -> frozenset[str]:
-    """The modes a run can have: the slots Scout ships and those in the vault's schedule, the one-off runs, and the
-    runners' own names for a run started by hand."""
+    """The modes a run can have: the slots Scout ships or has shipped, those in the vault's schedule, the one-off
+    runs, and the runners' own names for a run started by hand."""
     from scout.errors import ConfigError
-    from scout.schedule import ONE_OFF_RUNS, load_default_schedule, load_schedule
+    from scout.schedule import ONE_OFF_RUNS, RETIRED_DEFAULT_SLOTS, load_default_schedule, load_schedule
 
-    modes = {"manual", "dreaming-manual", "research-manual", "respond", *load_default_schedule()}
+    modes = {
+        "manual",
+        "dreaming-manual",
+        "research-manual",
+        "respond",
+        *load_default_schedule(),
+        *RETIRED_DEFAULT_SLOTS,
+    }
     modes |= {run.mode for run in ONE_OFF_RUNS.values()}
     try:
         slots = load_schedule(paths.state_dir(vault) / "schedule.yaml")

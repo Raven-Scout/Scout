@@ -161,6 +161,11 @@ def test_runner_records_the_outcome_and_rolls_up_connector_health(
         f"{vault} run-start prepare --vault {vault} --runner {runner_kind} --mode {slot} "
         "--runtime claude-code --claude-bin "
     )
+    # A briefing or consolidation is then told since when to read; the other runners aren't.
+    where = f"{vault} pre-session where-to-look"
+    assert (where in lines) is (runner_kind == "scout")
+    if where in lines:
+        assert lines.pop(5) == where
     assert lines[5:9] == [
         f"{vault} sandbox snapshot --vault {vault}",
         f"{vault} sandbox verify --vault {vault} --label {slot}",

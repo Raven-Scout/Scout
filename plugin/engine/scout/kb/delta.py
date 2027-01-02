@@ -24,7 +24,8 @@ dropped: ``owner`` sees every path, ``autonomous`` every path but an agent's
 note the owner hasn't accepted, now or as of the commit, and any ``agent:*``
 reader gets ``[]`` before git is run. ``with_diff`` adds each
 commit's unified diff, limited to the paths listed; it may hold private
-content: the labels tell the run.
+content: the labels tell the run. A file whose version before or after the commit names a person ``scoutctl kb
+forget`` took out (:func:`scout.kb.undone.hidden_versions`) is left out of it, and named instead.
 
 A ``delegate:<id>`` reader (#550 §4.1) sees only the paths ``visible_to``
 shows it, and a commit subject only when every path the commit touched is one
@@ -53,6 +54,7 @@ from scout.kb.git_io import (
     BlobUnreadable,
     Change,
     LogCommit,
+    changed_blobs,
     commit_changes,
     commit_diff,
     git_bytes,
@@ -305,6 +307,7 @@ def _labelled(
 ) -> Iterator[Commit]:
     full = reader in FULL_READERS
     shallow = shallow_boundaries(root)
+    quiet = _Quiet(root) if with_diff else None
     with BlobHeads(root) as heads:
         labeller = _Labeller(root, load_policy(root), heads)
         subjects = _SubjectCheck(root, reader, labeller)
@@ -333,8 +336,40 @@ def _labelled(
                 subject, author = (commit.subject if whole else WITHHELD_SUBJECT), commit.author
                 if not full and commit.subject.startswith(INBOX_PREFIX):
                     subject = INBOX_SUBJECT
-            diff = commit_diff(root, commit, [p for p, _ in paths]) if with_diff else None
+            diff = quiet.diff(commit, [p for p, _ in paths]) if quiet else None
             yield Commit(sha=commit.sha, subject=subject, author=author, paths=paths, diff=diff, date=commit.date)
+
+
+class _Quiet:
+    """The diffs of commits, without the files that named a person ``scoutctl kb forget`` took out. The removal is a
+    recent save itself, so its diff would show a run every line it took out."""
+
+    def __init__(self, root: Path) -> None:
+        from scout.kb.undone import Unreadable, hidden_versions
+
+        self.root = root
+        self.why: str | None = None
+        self.versions: frozenset[str] = frozenset()
+        try:
+            self.versions = hidden_versions(root)
+        except Unreadable as e:
+            self.why = str(e)
+
+    def diff(self, commit: LogCommit, paths: Sequence[str]) -> str:
+        from scout.kb.undone import version_of
+
+        if self.why is not None:
+            return f"(changes left out: {self.why})\n"
+        named: set[str] = set()
+        for blobs, sides in changed_blobs(self.root, commit) if self.versions else []:
+            if any(version_of(b) in self.versions for b in blobs):
+                named |= sides
+        shown = commit_diff(self.root, commit, [p for p in paths if p not in named])
+        gone = [p for p in paths if p in named]
+        if not gone:
+            return shown
+        note = "changes left out, as they name a person who was taken out of Scout"
+        return "".join([shown, *(f"({p}: {note})\n" for p in gone)])
 
 
 class _SubjectCheck:

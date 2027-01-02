@@ -15,6 +15,16 @@ One document holds each output the app reads, under a key per command:
 - ``unpromote_preview``: ``inbox review unpromote <ULID> --preview --json``.
 - ``refusal``: a refused command's ``--json`` (promoting a promoted note again).
 
+Reviewing in batches, from a second vault (:func:`build_bulk_vault`), so the documents above stay as they are:
+
+- ``digest``: ``inbox review --digest --json``: an item for each landing P1 has and for each hold.
+- ``show``, ``show_dirty``, ``show_conflict``, ``show_missing``: ``inbox review show <ULID> --json`` for a note edit
+  in each state. ``show_document``: the same for a document, which would file a new note.
+- ``batch_preview`` and ``batch_accept``: ``inbox review accept --all --preview --json``, then the same with
+  ``--previewed`` and ``--confirm-batch``. ``batch_reject``: ``inbox review reject --all …``.
+- ``undo_preview`` and ``undo``: ``inbox review undo --batch <id> …``, where one item changed since.
+- ``batches``: ``inbox review batches --json`` after all of it, with a batch a crash cut short.
+
 The values come from the library calls the CLI makes, with a fixed clock; the CLI's own output is checked
 against the same keys below. All text is stand-in text. A new field or state goes into the builder, never the
 JSON.
@@ -26,6 +36,7 @@ import datetime as dt
 import functools
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +44,12 @@ import pytest
 from typer.testing import CliRunner
 
 from scout import delegate_apply as da
+from scout import delegate_batches as db
+from scout import delegate_holds as dh
 from scout import delegate_inbox as di
+from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
+from scout import delegate_records as rec
 from scout import delegate_review as dr
 from scout.cli import app
 from scout.repo_sync import RepoSyncError
@@ -153,6 +168,177 @@ def _ok(obj: Any) -> dict[str, Any]:
     return {"ok": True, **obj.to_json()}
 
 
+# ----- the vault for reviewing in batches ---------------------------------------------------------------
+
+DAILY = """# Action items
+
+- [ ] [#AB12] Send the draft
+- [ ] [#EF56] Book the room
+"""
+PARTS = "---\ntitle: Parts\nvisibility: normal\n---\n\nThe part ships in March.\nPriya owns it.\n"
+TOPICS = "knowledge-base/topics"
+
+
+def _obs(text: str, **more: str) -> tuple[str, dict[str, Any]]:
+    return "observation", {"text": text, **more}
+
+
+def _task(op: str, tag: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return "action_item_op", {"op": op, "tag": tag, "date": DATE, "args": args}
+
+
+def _edit(note: str, old: str, new: str) -> tuple[str, dict[str, Any]]:
+    return "note_edit", {"path": f"{TOPICS}/{note}.md", "edits": [{"old": old, "new": new}], "reason": "The new date"}
+
+
+# In the order they were made. The first four can be accepted together; each of the rest shows one hold, one
+# state of a note edit, or a document.
+BULK: dict[str, tuple[str, str, dict[str, Any]]] = {
+    name: (_ulid(60 - n, f"0000000000000B{dp._CROCKFORD[n // 32]}{dp._CROCKFORD[n % 32]}"), kind, body)
+    for n, (name, (kind, body)) in enumerate(
+        {
+            "fact": _obs("The office moves in March.\nThe lease ends in April.", about="Office"),
+            "other": _obs("Alex runs the Thursday meeting."),
+            "comment": _task("add-comment", "AB12", {"comment": "Is this done?"}),
+            "op": _task("set-estimate", "EF56", {"minutes": 30}),
+            "look_alikes": _obs(f"The {LOOK_ALIKE} is due."),
+            "escaped": _obs("The next\u00a0payment is due."),
+            "long": _obs("A long report. " * 140),
+            "secret_like": _obs("The test key is sk-example-only-not-a-key-0."),
+            "claim_marks": _obs("Priya owns the parts [verified].", source="https://example.com/parts"),
+            "angle_bracket": _task("add-comment", "AB12", {"comment": "Fewer than 3 is < 3."}),
+            "duplicate": _obs("The draft went out."),
+            "duplicate_again": _obs("the draft  went out."),
+            "clean": _edit("parts", "ships in March", "ships in April [verified]"),
+            "dirty": _edit("dirty", "ships in March", "ships in April"),
+            "conflict": _edit("conflict", "ships in March", "ships in April"),
+            "missing": _edit("missing", "ships in March", "ships in April"),
+            "document": (
+                "document",
+                {
+                    "document": "garden-plan",
+                    "title": "Garden plan",
+                    "revision": 1,
+                    "text": "# Garden plan\n\n- [ ] Order the seeds\n",
+                },
+            ),
+        }.items()
+    )
+}
+BURST = _ulid(5, "0000000000000C00")  # duet's, the 21st it sent within an hour
+WARM_UP = _ulid(4, "0000000000000C01")  # research-bot's first
+
+
+def _take(vault: Path, state: di.InboxState, who: str, ulid: str, kind: str, body: dict[str, Any], at: str) -> None:
+    draft = dp.Proposal(id=ulid, delegate=who, made_at="2026-11-19T11:00:00Z", kind=kind, body=body)
+    data = dp.parse(draft.path, draft.to_bytes(), who).to_bytes()
+    state.taken.setdefault(who, {})[ulid] = {"mac": di.proposal_mac(who, ulid, data), "at": at}
+    folder = vault.joinpath(*di.INBOX_DIR, who)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{ulid}.json").write_bytes(data)
+
+
+def build_bulk_vault(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root.mkdir()
+    vault = build_vault(root, monkeypatch)
+    monkeypatch.setattr(da, "_today", lambda _vault: DATE)
+    # A preview's digest covers each copy's signature, so this vault's key is fixed (and fake).
+    dm._private_dir()
+    key = dm.secrets_dir() / dm.STATE_KEY
+    key.write_text("00" * 32 + "\n", encoding="utf-8")
+    key.chmod(0o600)
+    # One agent reads the notes: an edit to a note other agents read too is refused (#739). The two others' inboxes
+    # stay linked.
+    config = CONFIG.partition("    duet:")[0]
+    (vault / "scout-config.yaml").write_text(config, encoding="utf-8")
+    files = {f"action-items/action-items-{DATE}.md": DAILY}
+    entries = {}
+    for line, (tag, title) in ((3, ("AB12", "Send the draft")), (4, ("EF56", "Book the room"))):
+        ulid = _ulid(6000 + line, "0000000000000F00")  # known already: a new one would be random, and committed
+        entries[ulid] = {"last_file": f"action-items-{DATE}.md", "last_line": line, "last_title": title,
+                         "short_prefix": tag, "ulid": ulid}  # fmt: skip
+    files[da.ID_MAP_REL] = json.dumps({"entries": entries, "schema_version": 1}, indent=2) + "\n"
+    files |= {f"{TOPICS}/{n}.md": PARTS for n in ("parts", "dirty", "conflict", "missing")}
+    for rel, text in files.items():
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        (vault / rel).write_text(text, encoding="utf-8")
+    seen = _commit(vault, "notes", ["scout-config.yaml", *files])
+    dm.save_links(
+        vault,
+        {
+            D: dm.DelegateLink(
+                id=D, remote="https://github.com/example-user/grok-mirror.git", linked_at="2026-11-10T09:00:00Z",
+                account_unshared=True, last_mirror=seen, last_vault=seen,
+            )
+        },
+    )  # fmt: skip
+    # What changed since the agent read them.
+    (vault / TOPICS / "conflict.md").write_text(PARTS.replace("March", "May"), encoding="utf-8")
+    (vault / TOPICS / "missing.md").unlink()
+    _commit(vault, "changed", [f"{TOPICS}/conflict.md", f"{TOPICS}/missing.md"])
+    (vault / TOPICS / "dirty.md").write_text(PARTS + "Not saved yet.\n", encoding="utf-8")
+
+    state = di.InboxState(
+        inboxes={
+            who: di.InboxLink(id=who, remote="x", linked_at="2026-11-10T09:00:00Z", bound_to="x")
+            for who in (D, "duet", "research-bot")
+        }
+    )
+    shutil.rmtree(vault.joinpath(*di.INBOX_DIR))
+    for ulid, kind, body in BULK.values():
+        _take(vault, state, D, ulid, kind, body, "2026-11-19T11:45:00Z")
+    for name in ("comment", "op", "angle_bracket"):
+        ulid, _, body = BULK[name]
+        outcome = "limited" if name == "op" else "held"
+        state.applied.setdefault(D, {})[ulid] = {
+            "op": body["op"], "tag": body["tag"], "date": DATE, "outcome": outcome, "at": "2026-11-19T11:46:00Z",
+        }  # fmt: skip
+    _take(vault, state, "duet", BURST, *_obs("The room is booked."), "2026-11-19T11:45:00Z")
+    _take(vault, state, "research-bot", WARM_UP, *_obs("The report is ready."), "2026-11-19T11:45:00Z")
+    for who, count in ((D, dh.WARM_UP), ("duet", 20)):  # decided one at a time before: past the warm-up
+        for n in range(count):
+            ulid = _ulid(3000 + n, "0000000000000D00")
+            at = "2026-11-19T11:30:00Z" if who == "duet" else "2026-11-17T09:00:00Z"
+            state.taken[who][ulid] = {"mac": "0" * 64, "at": at}
+            state.applied.setdefault(who, {})[ulid] = {"kind": "observation", "outcome": "rejected", "at": at}
+    di.save_state(vault, state)
+    ids = (_ulid(-n, f"0000000000000E0{n}") for n in range(1, 9))
+    monkeypatch.setattr(db, "new_ulid", lambda: next(ids))
+    return vault
+
+
+def bulk_document(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    vault = build_bulk_vault(root, monkeypatch)
+    doc: dict[str, Any] = {"digest": _ok(db.digest(vault, now=NOW))}
+    for key, name in (("show", "clean"), ("show_dirty", "dirty"), ("show_conflict", "conflict"),
+                      ("show_missing", "missing"), ("show_document", "document")):  # fmt: skip
+        doc[key] = _ok(db.show(vault, BULK[name][0], now=NOW))
+
+    plan = db.preview(vault, "accept", db.Filter(), now=NOW)
+    doc["batch_preview"] = _ok(plan)
+    done = db.run(vault, "accept", db.Filter(), previewed=plan.digest, code=plan.code, now=NOW)
+    doc["batch_accept"] = _ok(done)
+    twice = db.Filter(ulids=(BULK["duplicate"][0], BULK["duplicate_again"][0]))
+    plan = db.preview(vault, "reject", twice, now=NOW)
+    doc["batch_reject"] = _ok(db.run(vault, "reject", twice, previewed=plan.digest, code=plan.code, by="app", now=NOW))
+    records = rec.load(vault)
+    records.batches[db.new_ulid()] = {
+        "at": STAMP, "by": "app", "action": "accept", "filter": {"landing": "comment"}, "digest": "0" * 64,
+        "items": [BULK["angle_bracket"][0]], "status": "started", "outcomes": {},
+    }  # fmt: skip
+    rec.save(vault, records)
+
+    changed = dr.note_rel(D, BULK["other"][0])
+    (vault / changed).write_text((vault / changed).read_text(encoding="utf-8") + "\nMine.\n", encoding="utf-8")
+    _commit(vault, "edited by hand", [changed])
+    back = db.preview_undo(vault, batch=done.batch)
+    doc["undo_preview"] = _ok(back)
+    doc["undo"] = _ok(db.undo(vault, batch=done.batch, previewed=back.digest, code=db.code_of(back.digest), now=NOW))
+    dr.accept(vault, BULK["escaped"][0], confirm=BULK["escaped"][0], now=NOW)
+    doc["batches"] = {"ok": True, **db.recent(vault)}
+    return doc
+
+
 def document(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     vault = build_vault(root, monkeypatch)
     doc: dict[str, Any] = {"accept": _ok(dr.accept(vault, KEPT, confirm=KEPT, now=NOW))}
@@ -168,7 +354,7 @@ def document(root: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     with pytest.raises(RepoSyncError) as e:
         dr.preview_promote(vault, PROMOTED, now=NOW)
     doc["refusal"] = {"ok": False, "code": e.value.code, "message": e.value.message}
-    return doc
+    return doc | bulk_document(root / "bulk", monkeypatch)
 
 
 def render(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
@@ -207,6 +393,32 @@ def test_the_fixture_exercises_every_shape(doc: dict[str, Any]) -> None:
     assert doc["unpromote_preview"]["audience"] == doc["promote_preview"]["audience"]
     assert doc["unpromote_preview"]["status"] == "promoted"
     assert doc["refusal"] == {"ok": False, "code": "already_promoted", "message": doc["refusal"]["message"]}
+
+
+def test_the_fixture_exercises_every_batch_shape(doc: dict[str, Any]) -> None:
+    items = {i["ulid"]: i for i in doc["digest"]["items"]}
+    of = {name: items[ulid] for name, (ulid, _, _) in BULK.items()}
+    ready = {BULK[n][0] for n in ("fact", "other", "comment", "op")}
+    assert {u for u, i in items.items() if i["bulk"] and not i["holds"]} == ready
+    assert {of[n]["landing"] for n in ("fact", "comment", "op", "clean", "document")} == set(dh.LANDINGS)
+    assert {h for i in items.values() for h in i["holds"]} == set(dh.HOLDS)
+    for hold in set(dh.HOLDS) & set(BULK):
+        assert of[hold]["holds"] == [hold]
+    assert items[BURST]["holds"] == ["burst"] and items[WARM_UP]["holds"] == ["warm_up"]
+    assert doc["digest"]["counts"]["bulk_ready"] == 4 and of["op"]["args"] == {"minutes": 30}
+    assert [doc[k]["state"] for k in ("show", "show_dirty", "show_conflict", "show_missing")] == [
+        "clean", "dirty", "conflict", "missing"]  # fmt: skip
+    assert doc["show"]["result_sha256"] and doc["show"]["warnings"] == ["[verified]"]
+    assert not of["document"]["bulk"] and of["document"]["holds"] == [] and doc["show_document"]["state"] is None
+    assert "+> - [ ] Order the seeds" in doc["show_document"]["diff"]
+    assert {i["ulid"] for i in doc["batch_preview"]["included"]} == ready
+    assert doc["batch_accept"]["counts"] == {"accepted": 3, "applied": 1}
+    assert doc["batch_reject"]["counts"] == {"rejected": 2}
+    assert doc["undo_preview"]["counts"] == {"undo": 3, "skip": 1}
+    assert doc["undo"]["counts"] == {"revert_conflict": 1, "reverted": 3}
+    assert [(b["action"], b["status"], b["by"]) for b in doc["batches"]["batches"]] == [
+        ("accept", "interrupted", "app"), ("reject", "done", "app"), ("accept", "done", "terminal")]  # fmt: skip
+    assert [i["ulid"] for i in doc["batches"]["single"]] == [BULK["escaped"][0]]
 
 
 def test_no_secret_or_path_reaches_the_fixture(doc: dict[str, Any], tmp_path: Path) -> None:
@@ -248,3 +460,31 @@ def test_the_cli_prints_the_same_shapes(tmp_path: Path, monkeypatch: pytest.Monk
     stale = run("unpromote", PROMOTED, "--previewed", "0" * 64)
     assert stale["code"] == "note_changed"
     assert run("unpromote", PROMOTED, "--previewed", back["sha256"])["outcome"] == "unpromoted"
+
+
+def test_the_cli_prints_the_same_batch_shapes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    build_bulk_vault(tmp_path / "bulk", monkeypatch)
+    for name in ("digest", "show", "preview", "run", "undo"):
+        monkeypatch.setattr(db, name, functools.partial(getattr(db, name), now=NOW))
+    expected = json.loads(CANONICAL.read_text(encoding="utf-8"))
+    runner = CliRunner()
+
+    def same(key: str, *args: str) -> Any:
+        result = runner.invoke(app, ["inbox", "review", *args, "--json"])
+        assert result.exit_code == 0, result.output
+        got = json.loads(result.output)
+        assert set(got) == set(expected[key])
+        return got
+
+    assert same("digest", "--digest") == expected["digest"]
+    assert same("show", "show", BULK["clean"][0]) == expected["show"]
+    plan = same("batch_preview", "accept", "--all", "--preview")
+    assert plan == expected["batch_preview"]
+    ok = ("--previewed", plan["digest"], "--confirm-batch", plan["code"])
+    done = same("batch_accept", "accept", "--all", *ok)
+    ulids = ("--ulids", ",".join(BULK[n][0] for n in ("duplicate", "duplicate_again")))
+    plan = same("batch_preview", "reject", "--all", *ulids, "--preview")
+    same("batch_reject", "reject", "--all", *ulids, "--previewed", plan["digest"], "--confirm-batch", plan["code"])
+    same("batches", "batches")
+    back = same("undo_preview", "undo", "--batch", done["batch"], "--preview")
+    same("undo", "undo", "--batch", done["batch"], "--previewed", back["digest"], "--confirm-batch", back["code"])

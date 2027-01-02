@@ -173,7 +173,7 @@ The script calls [`scripts/sparkle-release.sh`](scripts/sparkle-release.sh) to s
 
 The plugin writes; the app reads (and occasionally writes back via `scoutctl` for action-item comments and schedule edits). The plugin owns:
 
-- Schedule definition at `~/Scout/.scout-state/schedule.yaml` (10 default slots — briefings, consolidations, dreaming, research). The dispatcher fires every 5 minutes via the single `com.scout.schedule-tick.plist` launchd agent.
+- Schedule definition at `~/Scout/.scout-state/schedule.yaml` (9 default slots — briefings, consolidations, dreaming, research). The dispatcher fires every 5 minutes via the single `com.scout.schedule-tick.plist` launchd agent.
 - Heartbeat agent `com.scout.heartbeat.plist`, which starts extra dreaming or research runs when the budget allows.
 - Daily action-items markdown at `~/Scout/action-items/action-items-YYYY-MM-DD.md`.
 - Session logs at `~/Scout/.scout-logs/*.jsonl` (connector calls, schedule events, session tokens).

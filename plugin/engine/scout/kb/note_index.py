@@ -83,7 +83,7 @@ if TYPE_CHECKING:
 # The journal files SQLite may make beside the index: the rollback journal, and a WAL's (never made: no WAL).
 _SIDES = ("-journal", "-wal", "-shm")
 # PRAGMA user_version of the tables below; a file holding another is emptied and rebuilt.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: a link in another script has a normalized key
 # How long a writer waits for another process's write before the call computes its answer uncached.
 BUSY_TIMEOUT_MS = 1500
 # A note modified this recently is re-read on the next call too (as the privacy index does).

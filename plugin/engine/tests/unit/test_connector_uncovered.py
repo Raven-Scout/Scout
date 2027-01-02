@@ -47,6 +47,7 @@ def test_lists_only_uncovered_work_servers_sorted():
         "slug": "claude_ai_Example_Suite",
         "status": "connected",
         "evidence": "claude.ai Example Suite: https://mcp.example.com/suite - ✔ Connected",
+        "ready_made": None,
     }
     statuses = {s["name"]: s["status"] for s in out["servers"]}
     assert statuses["claude.ai Example CRM"] == "needs_auth"

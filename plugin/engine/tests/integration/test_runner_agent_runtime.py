@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -267,7 +268,8 @@ def _run_unresolved(tmp_path: Path, script: Path, slot_key: str, **extra: str) -
     """A run whose runtime the engine can't resolve, with a HOME of its own for the consent record."""
     (tmp_path / "home").mkdir(exist_ok=True)
     env = _env(slot_key, HOME=str(tmp_path / "home"), **extra)
-    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=60)
+    # Some callers start the real engine several times: 4 s alone, 45 s on a loaded macOS runner.
+    result = subprocess.run([str(script)], env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
 
 
@@ -611,6 +613,10 @@ def test_live_run_still_matches_exec_launched_claude(tmp_path: Path, name: str, 
     # The run name carries the minute; everything else is word for word.
     i = d_argv.index("--name")
     x_argv[i + 1] = d_argv[i + 1] = "<name>"
+    # The second run is told to read from the first one's start (`pre-session where-to-look`).
+    x_argv, d_argv = (
+        [re.sub(r"since the last run\" means since .*", "<since>", a) for a in v] for v in (x_argv, d_argv)
+    )
     assert x_argv == d_argv
     assert d_argv[:2] == ["--permission-mode", "auto"]  # bash's "$@": argv[0] is the stub itself
     assert x_cwd == d_cwd == str(scout_dir)

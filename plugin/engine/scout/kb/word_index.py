@@ -61,6 +61,7 @@ from scout.kb.frontmatter import frontmatter_block
 from scout.kb.note_index import Database, StatKey, stat_key
 from scout.kb.privacy import Label, Policy, classify, decode_head, visible_to
 from scout.kb.wikilinks import frontmatter_head_info
+from scout.kb.word_forms import fold, spell_umlauts, spellings
 from scout.plural import count
 
 if TYPE_CHECKING:
@@ -68,7 +69,8 @@ if TYPE_CHECKING:
     import sqlite3
 
 # Bump when what a row holds, or how a note's words are taken, changes: every file is then built again.
-VERSION = 3  # 3: fold() keeps kana and Hangul whole; 2: a note's heading is one of its names
+# 4: words as word_forms.fold() writes them; 3: kana and Hangul kept whole; 2: a note's heading is one of its names
+VERSION = 4
 _TABLES = (
     "CREATE TABLE notes (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, mtime_ns INTEGER NOT NULL,"
     " ctime_ns INTEGER NOT NULL, size INTEGER NOT NULL, ino INTEGER NOT NULL, updated TEXT NOT NULL)",
@@ -95,6 +97,7 @@ _MAX_INSIDE_UNSPACED = 2000  # the same in a script without spaces, where nearly
 _COMMON_FROM = 50  # notes: in a smaller vault, a word in most notes can still be what was asked for
 
 _WORD = re.compile(r"[^\W_]+")
+_UMLAUT = re.compile("[äöü]")
 # Scripts written without spaces between words, and Hangul, whose endings run on from the word: the index holds a
 # whole run of them as one word.
 _UNSPACED = re.compile(
@@ -142,14 +145,11 @@ class Notes:
         return cls(vault.resolve(), reader, policy, keys, first)
 
 
-_KANA_VOICING = "\u3099\u309a"  # the two marks of ガ and パ: part of the letter, which the index keeps
-
-
-def fold(text: str) -> str:
-    """``text`` in lower case without accents, as the index compares words. Kana and Hangul stay whole, as FTS5
-    stores them."""
-    parts = unicodedata.normalize("NFKD", text.lower())
-    return unicodedata.normalize("NFC", "".join(c for c in parts if c in _KANA_VOICING or not unicodedata.combining(c)))
+def _indexed(text: str) -> str:
+    """``text`` as the index holds it: folded, and then its words with an umlaut again, spelled out ("mueller")."""
+    low = unicodedata.normalize("NFC", text.lower())
+    spelled = [spell_umlauts(w) for w in _WORD.findall(low) if _UMLAUT.search(w)]
+    return "\n".join([fold(low), *([" ".join(spelled)] if spelled else [])])
 
 
 def start_of(term: str) -> str:
@@ -226,8 +226,7 @@ def _words_of(notes: Notes, rel: str) -> _Words:
     settled = time.time_ns() - mtime_ns > note_index.RACY_WINDOW_NS
     if b"\x00" in data:  # binary: a search never reads one
         return _Words((), "", "", settled)
-    # Composed, as fold() writes a search: a letter typed in two parts (ガ) is one word with the whole one.
-    text = unicodedata.normalize("NFC", data.decode("utf-8", errors="replace"))
+    text = data.decode("utf-8", errors="replace")
     _props, names = frontmatter_head_info(text)
     heading = _heading(text)
     said = _LAST_UPDATED.search(text[:4096])
@@ -252,12 +251,13 @@ def _store(con: sqlite3.Connection, notes: Notes, rel: str, words: _Words) -> No
     ).lastrowid
     if not words.updated:  # nothing was taken from it, its path included
         return
-    names = {" ".join(_WORD.findall(fold(n))) for n in (*words.names, Path(rel).stem)} - {""}
+    names = {" ".join(_WORD.findall(fold(n))) for name in (*words.names, Path(rel).stem) for n in spellings(name)} - {
+        ""
+    }
     con.executemany("INSERT INTO names VALUES (?, ?)", [(n, note_id) for n in names])
     con.execute(
         "INSERT INTO words (rowid, names, path, body) VALUES (?, ?, ?, ?)",
-        # A file name made on a Mac may be decomposed.
-        (note_id, "\n".join(words.names), unicodedata.normalize("NFC", rel.removesuffix(".md")), words.body),
+        (note_id, *map(_indexed, ("\n".join(words.names), rel.removesuffix(".md"), words.body))),
     )
 
 
@@ -369,8 +369,10 @@ def search(
     return found
 
 
-def _phrase(term: str) -> str:
-    return '"' + term.replace('"', '""') + '"'
+def _phrase(term: str, *, start: bool = False) -> str:
+    """``term`` in every form the index may hold it in, as a query; with ``start``, words that start with it."""
+    ways = ['"' + form.replace('"', '""') + '"' + (" *" if start else "") for form in spellings(term)]
+    return ways[0] if len(ways) == 1 else "(" + " OR ".join(ways) + ")"
 
 
 def _matches(con: sqlite3.Connection, query: str) -> dict[int, float]:
@@ -385,10 +387,10 @@ def _matches(con: sqlite3.Connection, query: str) -> dict[int, float]:
 def _holding(con: sqlite3.Connection, term: str) -> list[str]:
     """The words of the vault that hold ``term`` inside them, as a query; empty when none does."""
     con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.vocabulary USING fts5vocab('main', 'words', 'row')")
-    found = con.execute(
-        "SELECT term FROM temp.vocabulary WHERE instr(term, ?) ORDER BY doc DESC LIMIT ?",
-        (fold(term), _MAX_INSIDE_UNSPACED if _UNSPACED.search(term) else _MAX_INSIDE),
-    )
+    most = _MAX_INSIDE_UNSPACED if _UNSPACED.search(term) else _MAX_INSIDE
+    forms = spellings(term)
+    inside = " OR ".join(["instr(term, ?)"] * len(forms))
+    found = con.execute(f"SELECT term FROM temp.vocabulary WHERE {inside} ORDER BY doc DESC LIMIT ?", (*forms, most))
     return [_phrase(w) for (w,) in found]
 
 
@@ -415,7 +417,7 @@ def _rank(
         nonlocal asked
         ways = [(_WHOLE, _phrase(term), whole[term])]
         if len(term) >= _MIN_START:
-            query = _phrase(start_of(term)) + " *"
+            query = _phrase(start_of(term), start=True)
             ways.append((_STARTS, query, _matches(con, query)))
         if (len(term) >= _MIN_START and not ways[-1][2]) or _UNSPACED.search(term):
             inside = _holding(con, term)

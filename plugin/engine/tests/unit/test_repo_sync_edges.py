@@ -155,6 +155,43 @@ def test_a_push_reported_as_failed_that_still_landed_is_not_replayed(
     assert _tip(host, LAPTOP_FILE) == "first\n"
 
 
+@pytest.mark.parametrize("killed", [False, True])
+def test_the_reason_for_an_undo_stays_home(vault: Path, host: FakeHost, killed: bool) -> None:
+    """One reason covers every note of an undo, and may be about a Local-Only one (#1275)."""
+    from scout.kb import undo as ku
+
+    secret = "knowledge-base/hold/fund.md"
+    note = "knowledge-base/people/sam.md"
+    for text in ("before\n", "after\n"):
+        for rel in (secret, note):
+            (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+            (vault / rel).write_text(text)
+        git(vault, "add", "-A")
+        git(vault, "commit", "-q", "-m", f"dreaming [21:04]: {text}")
+    host.local_only = (*host.local_only, "knowledge-base/hold/")
+    _link(vault, host)
+
+    def commit(root: Path, message: str, paths: Any) -> str:
+        git(root, "commit", "-q", "-m", message, "--", *paths)
+        return _head(root)
+
+    ku.undo(vault, [_head(vault)], env={}, reason="The fund was sold.", commit=commit)
+    assert "Scout-Undo-Reason: The fund was sold." in git(vault, "log", "-1", "--format=%B")
+    if killed:
+        _sync_killed_at(vault, host, "after-push")
+    _commit(vault, note, "later\n", "a later edit")
+    head = _head(vault)
+
+    result = rs.sync(vault, host)
+
+    # A push that landed before the kill is recognised by its message: replayed as Agnes's, it would undo the edit.
+    assert result.replayed == [] and _head(vault) == head
+    assert _tip(host, note) == "later\n" and secret not in _tip_paths(host)
+    messages = _bare_git(host.bare, "log", "--format=%B", "main")
+    assert "Scout-Undo: taken-back" in messages
+    assert "fund" not in messages and "Reason" not in messages
+
+
 def test_a_reset_after_the_kill_is_not_undone_and_says_what_leaves_agnes(vault: Path, host: FakeHost) -> None:
     _link(vault, host)
     _commit(vault, NEW_FILE, "new\n", "add a file")

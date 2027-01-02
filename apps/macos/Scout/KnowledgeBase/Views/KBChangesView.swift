@@ -21,6 +21,8 @@ struct KBChangesView: View {
     @State private var showsRecords = false
     /// Entries whose every note is listed, not just the first few.
     @State private var unfolded: Set<String> = []
+    /// The change the undo sheet is open for.
+    @State private var undoing: KBUndoRequest?
 
     var body: some View {
         ScrollView {
@@ -31,6 +33,9 @@ struct KBChangesView: View {
             .padding(.horizontal, 28).padding(.vertical, 20)
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .sheet(item: $undoing) { request in
+            KBUndoSheet(model: feed.undoModel(for: request), onClose: { undoing = nil })
         }
         .onAppear { feed.look(visit: visit) }
         .onChange(of: treeGeneration) { _, _ in feed.refreshIfStale() }
@@ -159,6 +164,13 @@ struct KBChangesView: View {
                     Text("New").font(DS.font(.caption2, weight: .semibold)).foregroundStyle(DS.Accent.ink)
                         .accessibilityLabel("New since you last looked")
                 }
+                Spacer(minLength: 8)
+                if let request = KBUndoRequest(entry: entry, notes: listed) {
+                    Button("Undo…") { undoing = request }
+                        .buttonStyle(.ds(.link, size: .small))
+                        .help("See what taking this back would change, then choose")
+                        .accessibilityLabel("Undo: \(entry.sentence)")
+                }
             }
             .lineLimit(1)
             if !entry.sentence.isEmpty {
@@ -168,7 +180,13 @@ struct KBChangesView: View {
                     .textSelection(.enabled)
             }
             VStack(alignment: .leading, spacing: 1) {
-                ForEach(rows) { note in noteRow(note) }
+                ForEach(rows) { note in
+                    noteRow(note).contextMenu {
+                        if let request = KBUndoRequest(entry: entry, notes: [note]) {
+                            Button("Undo this note's changes…") { undoing = request }
+                        }
+                    }
+                }
             }
             HStack(spacing: 12) {
                 if more > 0 {

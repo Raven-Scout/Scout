@@ -785,6 +785,7 @@ def test_a_row_too_long_to_be_ours_is_skipped(session: Session, phases: Path) ->
 def test_the_modes_are_the_ones_a_run_can_have(session: Session) -> None:
     shipped = brain_reads.known_modes(session.vault)
     assert {"morning-briefing", "research", "respond", "manual", "briefing-oneoff", "dreaming-manual"} <= shipped
+    assert "morning-consolidation" in shipped  # no longer a default slot; past runs carry its name
     state = session.vault / ".scout-state"
     state.mkdir()
     slot = "{type: briefing, runner: run-scout.sh, fires_at_local: '08:00', weekdays: [Mon], missed_window_hours: 4,"

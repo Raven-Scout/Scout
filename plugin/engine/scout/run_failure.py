@@ -122,6 +122,15 @@ PERMANENT_PATTERN = (
     r"Reached max turns|prompt is too long|issue with the selected model"
     r"|not_found_error.{0,80}\bmodel\b"
 )
+# The Claude account or its organization may not use Claude Code, in the CLI's own words (see
+# code.claude.com/docs/en/errors).
+# No retry helps, and signing in again with the same account usually doesn't either. "does not have access" is also how
+# versions before 2.1.287 worded a revoked login, so the owner is told to sign in again first.
+NO_ACCESS_PATTERN = (
+    r"^(API Error: |Error: )?Your (account|organization) does not have access to Claude"
+    r"|^(API Error: |Error: )?Your organization has disabled Claude subscription access"
+    r"|^Your account is on hold and can.{1,3}t (use|sign in to) Claude Code"
+)
 # Another runtime's CLI words its limits its own way. Its adapter names the ones it knows; this only labels the rest.
 OTHER_RATE_LIMIT_PATTERN = (
     r"rate.?limit|too many requests|API Error: 429|overloaded|usage limit|session limit|hit your .{0,20}limit"
@@ -174,6 +183,7 @@ def claude_rules() -> tuple[Rule, ...]:
     login or a spent limit in the attempt beats a dropped connection beside it."""
     return (
         rejected_login_rule(),
+        Rule("no_access", False, "permanent", NO_ACCESS_PATTERN),
         Rule("timeout", False, "timeout", RUN_TIMEOUT_PATTERN, exit_code=RUN_TIMEOUT_EXIT),
         Rule("budget", False, "budget", BUDGET_PATTERN, ignore_case=True),
         Rule("rate_limited", False, "usage_limit", USAGE_LIMIT_PATTERN, ignore_case=True, unless=NETWORK_RETRY_PATTERN),

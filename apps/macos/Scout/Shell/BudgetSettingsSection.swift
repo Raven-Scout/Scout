@@ -20,6 +20,19 @@ struct BudgetDraft: Equatable {
         self.failureBackoffMinutes = "\(settings.failureBackoffMinutes)"
     }
 
+    /// This draft after the saved values changed from `old` to `new` elsewhere (Today's "Raise the budget"):
+    /// a field the owner hasn't edited takes the new value, so saving another field can't put the old one back.
+    func following(_ old: BudgetSettings, to new: BudgetSettings) -> BudgetDraft {
+        let before = BudgetDraft(from: old), after = BudgetDraft(from: new)
+        let fields: [WritableKeyPath<BudgetDraft, String>] = [\.dailyUSD, \.windowHours, \.skipAtPct,
+                                                              \.failureBackoffMinutes]
+        var out = self
+        for key in fields where self[keyPath: key] == before[keyPath: key] {
+            out[keyPath: key] = after[keyPath: key]
+        }
+        return out
+    }
+
     /// The four values, or nil when any field is empty, non-numeric, or out of
     /// the range the engine will accept.
     var parsed: (daily: Double, hours: Int, pct: Double, backoff: Int)? {
@@ -70,9 +83,8 @@ private extension String {
 /// The Budget section of Settings: the four knobs `scoutctl budget check`
 /// enforces, plus the gate they compute to.
 ///
-/// Configuration only — no spend figures. `UsageRailCard` deliberately omits
-/// dollar cost as misleading on a quota-based plan seat, and this section keeps
-/// that line.
+/// Configuration only: today's spend against the budget is on the Today page's
+/// Runs card (`TodayBudget`), beside the runs it explains.
 struct BudgetSettingsSection: View {
     @EnvironmentObject var service: BudgetSettingsService
 
@@ -93,6 +105,9 @@ struct BudgetSettingsSection: View {
             }
         }
         .task { await load() }
+        .onChange(of: service.settings) { old, new in
+            if let old, let new, let current = draft { draft = current.following(old, to: new) }
+        }
     }
 
     // MARK: - Fields

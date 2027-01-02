@@ -50,7 +50,8 @@ struct DelegateStatusTests {
         // The inboxes (V4b3).
         #expect(s.inboxState == "ok")
         #expect(grok.inbox == .init(linkedAt: "2026-11-10T09:05:00Z", lastPull: "2026-11-19T11:45:00Z", refusal: nil,
-                                    review: 2, oldestReview: "2026-11-19T09:00:00Z", waiting: 2, untaken: 1))
+                                    review: 2, oldestReview: "2026-11-19T09:00:00Z", waiting: 2, untaken: 1,
+                                    bulkReady: 1, held: 1, expired: 1))
         #expect(duet.inbox?.refusal?.code == "inbox_rewritten" && duet.inbox?.refusal?.at == "2026-11-19T11:30:00Z")
         #expect(bot.inbox == nil)
         #expect(grok.canReview == true && duet.canReview == true && bot.canReview == false)

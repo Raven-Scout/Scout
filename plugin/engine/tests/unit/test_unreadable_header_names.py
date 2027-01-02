@@ -53,6 +53,7 @@ SHAPES = {
 }
 SHAPED = pytest.mark.parametrize("header", list(SHAPES.values()), ids=list(SHAPES))
 REL = "knowledge-base/topics/misc/n1.md"
+PATHS = ("knowledge-base/topics/misc/n1", "topics/misc/n1", "misc/n1")  # what a name as short as n1 matches by
 OTHER = "knowledge-base/topics/misc/calls.md"
 
 
@@ -74,7 +75,7 @@ def test_the_header_cant_be_loaded_and_the_note_is_private(header: str) -> None:
 @SHAPED
 def test_its_names_are_private_terms(header: str) -> None:
     note = outbound.note_from_text(REL, _note(header))
-    assert set(note.terms) == {NAME, ALIAS, TITLE}
+    assert set(note.terms) == {NAME, ALIAS, TITLE, *PATHS}
     terms = outbound.terms_of([note])
     text = f"Call about the {NAME}.\nNothing here.\nthe {ALIAS.upper()}\n[[{TITLE}]]\n"
     assert outbound.find_mentions(text, terms, allow_markers=False) == [1, 3, 4]
@@ -95,8 +96,8 @@ def test_what_a_header_that_loads_would_leave_out_stays_out() -> None:
         "name: null\ntitle:\naliases: [~, true, 2026-01-02, [Deep Name Here], {a: Other Name Here}]\n"
         "x: {name: In X Only}"
     )
-    assert outbound.note_from_text(REL, _note(loads)).terms == ()
-    assert outbound.note_from_text(REL, _note(f"{loads}\nself: &r [*r]")).terms == ()
+    assert outbound.note_from_text(REL, _note(loads)).terms == PATHS
+    assert outbound.note_from_text(REL, _note(f"{loads}\nself: &r [*r]")).terms == PATHS
 
 
 @pytest.mark.parametrize("kind", ["person", "topic"])
@@ -117,7 +118,7 @@ def test_an_agents_note_names_nothing_until_the_owner_promotes_it() -> None:
 def test_a_header_that_never_closes_is_read_as_far_as_it_goes() -> None:
     text = f"---\nname: {NAME}\nsource: {SOURCE}\n\n# Notes\n\nText: with: colons\n"
     assert classify(REL, text, load_policy(None)).visibility == "private"
-    assert outbound.note_from_text(REL, text).terms == (NAME,)
+    assert outbound.note_from_text(REL, text).terms == (NAME, *PATHS)
     assert source_values(text) == [SOURCE]
 
 

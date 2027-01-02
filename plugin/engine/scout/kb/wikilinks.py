@@ -24,10 +24,11 @@ from __future__ import annotations
 import bisect
 import os
 import re
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
+
+from scout.kb import word_forms
 
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
@@ -40,7 +41,6 @@ MEMORY_SLUG_RE = re.compile(r"^(project|feedback|user|reference)_[a-z0-9_]+$")
 _FM_SCALAR_RE = re.compile(r"^(last_verified|as_of|date|status|visibility):\s*(.+)$")
 _FM_NAME_KEYS_RE = re.compile(r"^(name|aka|title|aliases):\s*(.*)$")
 _FM_LIST_ITEM_RE = re.compile(r"^\s*-\s+(.+?)\s*$")
-_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 
 # Kept per link: the first lines and sections of a note's links to one target.
 MAX_LINES = 20
@@ -50,13 +50,13 @@ SECTION_WIDTH = 120
 
 @lru_cache(maxsize=65536)
 def norm_target(value: str) -> str:
-    """Normalized lookup key matching Scout's dangling-link convention.
+    """Normalized lookup key matching Scout's dangling-link convention: lower case, no accents, words joined by ``-``.
+
+    Letters of every script stay, so that 顧客会議 has a key and "план 2026" and "отчёт 2026" have two.
 
     Cached: a compile asks for the same link targets and stems tens of thousands of times.
     """
-    decomposed = unicodedata.normalize("NFKD", value.strip().lower())
-    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    return _NON_ALNUM_RE.sub("-", stripped).strip("-")
+    return "-".join(word_forms.folded_words(value))
 
 
 def strip_code(text: str) -> str:

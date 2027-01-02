@@ -329,7 +329,13 @@ def test_a_runtime_without_a_cap_runs_under_the_timeout(vault: Path, monkeypatch
     seen: dict[str, object] = {}
 
     def fake_run(
-        launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str, events_to: Path | None = None
+        launch: Launch,
+        env: dict[str, str],
+        *,
+        timeout_s: int,
+        runtime_name: str,
+        events_to: Path | None = None,
+        on_start: object = None,
     ) -> int:
         seen.update(timeout_s=timeout_s, argv=launch.argv, mark=env.get("DUMMY_MARK"))
         return 0
@@ -516,7 +522,13 @@ def test_exec_reads_the_slot_kind_from_the_runners_run_type(vault: Path, monkeyp
     seen: dict[str, object] = {}
 
     def fake_run(
-        launch: Launch, env: dict[str, str], *, timeout_s: int, runtime_name: str, events_to: Path | None = None
+        launch: Launch,
+        env: dict[str, str],
+        *,
+        timeout_s: int,
+        runtime_name: str,
+        events_to: Path | None = None,
+        on_start: object = None,
     ) -> int:
         seen["timeout_s"] = timeout_s
         return 0

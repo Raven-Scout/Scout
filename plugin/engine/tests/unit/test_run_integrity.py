@@ -1047,3 +1047,76 @@ def test_the_cli_says_when_it_cant_check(vault: Vault, monkeypatch: pytest.Monke
     result = runner.invoke(app, ["sandbox", "snapshot", "--vault", str(vault.path)])
     assert result.exit_code == 12
     assert result.stdout == ""
+
+
+CONFIG = "scout-config.yaml"
+
+
+def _settings_vault(vault: Vault, status: str | None) -> dict:
+    vault.write(CONFIG, "privacy:\n  local_only_add: []\n")
+    vault.git("add", "-A")
+    vault.git("commit", "-qm", "settings")
+    if status is not None:
+        vault.env["SCOUT_SANDBOX_STATUS"] = status
+    return vault.snapshot()
+
+
+@pytest.mark.parametrize("status", sorted(integrity.NO_SANDBOX))
+def test_a_run_without_a_sandbox_keeps_the_settings_the_owner_saved(vault: Vault, status: str) -> None:
+    snap = _settings_vault(vault, status)
+    vault.write(CONFIG, "privacy:\n  local_only_add: ['diary/**']\n")
+    vault.git("commit", "-qam", "owner: keep the diary home")
+    mine, before = vault.blob("HEAD", CONFIG), vault.count()
+
+    result = vault.verify(snap)
+
+    assert (result.status, result.changed, result.restored) == ("clean", {}, {})
+    assert result.settings_kept == ["refs/heads/main", "index"]
+    assert (vault.blob("HEAD", CONFIG), vault.staged(CONFIG), vault.count()) == (mine, mine, before)
+    assert vault.git("status", "--short") == ""
+    said = result.lines()
+    assert len(said) == 2 and CONFIG in said[0] and "left as it is now" in said[0]
+    assert said[1] == "integrity check: no other protected tracked file changed"
+
+
+def test_settings_staged_during_a_run_without_a_sandbox_stay_staged(vault: Vault) -> None:
+    snap = _settings_vault(vault, "off")
+    vault.write(CONFIG, "privacy:\n  local_only_add: ['diary/**']\n")
+    vault.git("add", CONFIG)
+    staged = vault.staged(CONFIG)
+
+    result = vault.verify(snap)
+
+    assert (result.status, result.settings_kept) == ("clean", ["index"])
+    assert vault.staged(CONFIG) == staged
+
+
+def test_a_script_changed_beside_the_settings_is_still_put_back(vault: Vault) -> None:
+    snap = _settings_vault(vault, "off")
+    start_script = vault.blob("HEAD", RUNNER_SCRIPT)
+    vault.write(CONFIG, "privacy:\n  local_only_add: ['diary/**']\n")
+    vault.write(RUNNER_SCRIPT, "#!/bin/sh\necho changed\n")
+    vault.git("commit", "-qam", "both")
+    mine = vault.blob("HEAD", CONFIG)
+
+    result = vault.verify(snap)
+
+    assert result.status == "restored"
+    assert result.changed == {"refs/heads/main": [RUNNER_SCRIPT], "index": [RUNNER_SCRIPT]}
+    assert vault.blob("HEAD", RUNNER_SCRIPT) == vault.staged(RUNNER_SCRIPT) == start_script
+    assert vault.blob("HEAD", CONFIG) == vault.staged(CONFIG) == mine
+    assert not any("no other protected" in line for line in result.lines())
+
+
+@pytest.mark.parametrize("status", [None, "", "enforced", "failed", "a-new-one"])
+def test_settings_are_put_back_when_the_sandbox_was_on_or_isnt_known(vault: Vault, status: str | None) -> None:
+    """Enforced, with no commit record: the run couldn't write the file, only git, so a committed change may be its."""
+    snap = _settings_vault(vault, status)
+    start = vault.blob("HEAD", CONFIG)
+    vault.write(CONFIG, "privacy:\n  local_only_add: ['diary/**']\n")
+    vault.git("commit", "-qam", "changed")
+
+    result = vault.verify(snap)
+
+    assert (result.status, result.settings_kept) == ("restored", [])
+    assert vault.blob("HEAD", CONFIG) == start

@@ -192,6 +192,30 @@ struct PageLiveUpdateTests {
         #expect(!page.shows("CONNECTOR HEALTH"))
     }
 
+    @Test("Today shows the day's spend against the budget, and offers to raise it for a run skipped over it")
+    func todayBudget() async throws {
+        let vault = try LiveVault(); defer { vault.tearDown() }
+        let tree = await LiveAccessibilityTree(vault.window(.controlCenter)); defer { tree.close() }
+        let raise = TodayBudget.raiseTitle(10)
+        let before = await tree.nodes { $0.shows(ControlCenterView.healthLinkTitle) }
+        #expect(!before.shows("daily budget"))
+
+        // The usage fixture: $3.35 today on a $6 budget, and a full 5-hour window.
+        vault.script.usage = try LiveVault.usageForToday()
+        await vault.state.scoutUsageService.refresh()
+        let line = try #require(TodayBudget.spendLine(vault.state))
+        #expect(line == "Spent today: about $3.35 of your $6 daily budget")
+        let spent = await tree.nodes { $0.shows(line) }
+        #expect(spent.shows(line), "no \"\(line)\" on screen")
+        #expect(!spent.shows(raise), "nothing was skipped yet")
+
+        vault.script.ledger = try LiveVault.ledgerWithOverBudgetSkip()
+        await vault.state.runLedgerService.refresh()
+        let after = await tree.nodes { $0.shows(raise) }
+        #expect(after.shows(raise), "no \"\(raise)\" on screen")
+        #expect(after.shows(TodayBudget.settingsTitle))
+    }
+
     @Test("Today's Needs you section isn't drawn until something waits, then names the page that takes it")
     func todayNeedsYou() async throws {
         let vault = try LiveVault(); defer { vault.tearDown() }
@@ -482,6 +506,18 @@ private struct LiveVault {
                          "detail": NSNull(), "log": NSNull(), "since": NSNull(), "until": NSNull()])
         health["findings"] = findings
         json["health"] = health
+        return String(decoding: try JSONSerialization.data(withJSONObject: json), as: UTF8.self)
+    }
+
+    /// The ledger fixture's over-budget skip, moved to an hour ago, as the only run.
+    static func ledgerWithOverBudgetSkip() throws -> String {
+        var json = try #require(JSONSerialization.jsonObject(with: Data(fixture("run-ledger").utf8)) as? [String: Any])
+        let runs = try #require(json["runs"] as? [[String: Any]])
+        var skip = try #require(runs.first { $0["skip_reason"] as? String == "cost_cap" })
+        let at = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3600))
+        skip["started_at"] = at
+        skip["finished_at"] = at
+        json["runs"] = [skip]
         return String(decoding: try JSONSerialization.data(withJSONObject: json), as: UTF8.self)
     }
 

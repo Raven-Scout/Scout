@@ -94,6 +94,34 @@ nonisolated enum UsagePeriodFormatter {
     static func date(from iso: String) -> Date? { formatter.date(from: iso) }
 }
 
+/// The budget check's decision now, from `scoutctl budget usage --json`.
+///
+/// The check doesn't compare today's cost with the daily budget: it sums a rolling window
+/// (5 hours by default) and skips a run once that reaches its share of the daily budget. So a
+/// run can be skipped while today's spend is far below the daily budget, and this says why.
+nonisolated struct UsageGate: Codable, Equatable, Sendable {
+    let dailyUSD: Double
+    let windowHours: Int
+    /// What the window's runs cost.
+    let spentUSD: Double
+    /// The window's cost from which a scheduled run is skipped.
+    let skipAtUSD: Double
+    /// The next scheduled run would be skipped.
+    let over: Bool
+    /// A daily budget at which a run could start now; nil when none is needed, or when raising it
+    /// isn't the answer (a budget of 0 is the choice to spend nothing).
+    let raiseToUSD: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case dailyUSD = "daily_usd"
+        case windowHours = "window_hours"
+        case spentUSD = "spent_usd"
+        case skipAtUSD = "skip_at_usd"
+        case over
+        case raiseToUSD = "raise_to_usd"
+    }
+}
+
 /// The `scoutctl budget usage --json` payload (engine:
 /// `scout/scripts/usage_summary.py`; contract fixture `usage-summary.json`).
 /// It counts finished scheduled runs only — never the owner's own Claude
@@ -105,12 +133,14 @@ nonisolated struct UsageSummary: Codable, Equatable, Sendable {
     let generatedAt: String
     let today: UsagePeriod
     let week: UsagePeriod
+    /// nil from an engine older than the key.
+    var gate: UsageGate? = nil
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case scope, timezone
         case generatedAt = "generated_at"
-        case today, week
+        case today, week, gate
     }
 
     static let supportedSchemaVersion = 1
@@ -134,6 +164,11 @@ nonisolated enum UsageFormat {
 
     static func dollars(_ usd: Double) -> String {
         String(format: "$%.2f", usd)
+    }
+
+    /// A budget the way a person writes it: "$50", "$12.50".
+    static func budget(_ usd: Double) -> String {
+        String(format: usd == usd.rounded() ? "$%.0f" : "$%.2f", usd)
     }
 
     /// The card's cost line. Says how the figure was found, and never shows an

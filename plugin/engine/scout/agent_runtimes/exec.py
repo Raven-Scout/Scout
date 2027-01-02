@@ -57,6 +57,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import IO
 
+from scout import run_id, run_steps
 from scout.agent_runtimes import awake, limits, local_endpoint, registry, run_events, run_home
 from scout.agent_runtimes.base import ANTHROPIC_ENV, NON_ANTHROPIC_ENV_ALLOW, AgentRuntime, Launch, RunRequest
 from scout.errors import ConfigError
@@ -358,8 +359,11 @@ def run_with_timeout(
     session_started: StartProbe | None = None,
     stop_unstarted: bool = False,
     events_to: Path | None = None,
+    on_start: Callable[[int], object] | None = None,
 ) -> int:
     """Run the CLI as a child, stopping it once the run has used ``timeout_s`` of awake time (exit 124).
+
+    ``on_start`` gets the CLI's PID, which is its process group's too, as soon as it runs.
 
     With ``events_to`` the CLI's stdout also goes, line by line, to that file (``run_events``, plan 2F.1), appended
     to, as well as to this process's stdout.
@@ -420,6 +424,8 @@ def run_with_timeout(
                 os.close(events_fd)
             raise
         child.append(proc.pid)
+        if on_start is not None:
+            on_start(proc.pid)
         if events_fd is not None and proc.stdout is not None:
             tee = threading.Thread(target=_tee, args=(proc.stdout, 1, events_fd), daemon=True)
             tee.start()
@@ -506,6 +512,21 @@ def run_with_timeout(
             signal.signal(sig, handler)
 
 
+def _record_group(vault: Path) -> Callable[[int], None]:
+    """Records the CLI's process group in the run's events. The CLI leads its own (``start_new_session``), so it can
+    outlive a runner killed with its whole group: :mod:`scout.lost_runs` must not call that run dead yet."""
+
+    def record(pgid: int) -> None:
+        if os.environ.get(run_id.ENV):
+            at = run_steps.now_ms()
+            run_steps.emit(vault, run_steps.EVENT_START, run_steps.SESSION_GROUP, at, pgid=pgid)
+            run_steps.emit(
+                vault, run_steps.EVENT_END, run_steps.SESSION_GROUP, at, status="ok", duration_ms=0, pgid=pgid
+            )
+
+    return record
+
+
 def run(
     runtime: AgentRuntime,
     req: RunRequest,
@@ -539,7 +560,12 @@ def run(
             exec_launch(launch, full_env)
             raise AssertionError("unreachable: exec returned")  # pragma: no cover
         return run_with_timeout(
-            launch, full_env, timeout_s=req.timeout_s, runtime_name=runtime.display_name, events_to=events_to
+            launch,
+            full_env,
+            timeout_s=req.timeout_s,
+            runtime_name=runtime.display_name,
+            events_to=events_to,
+            on_start=_record_group(req.vault),
         )
     return run_with_timeout(
         launch,
@@ -550,6 +576,7 @@ def run(
         session_started=probe,
         stop_unstarted=stop,
         events_to=events_to,
+        on_start=_record_group(req.vault),
     )
 
 

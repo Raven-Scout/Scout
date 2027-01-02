@@ -282,8 +282,11 @@ Scout reads more than the tools it ships instructions for. Anything you have con
 
 - During setup, `scoutctl setup` offers every connected server no connector reads yet.
 - Later, run `/scout-connect` in Claude Code, or `scoutctl connectors setup` in a terminal.
+- In one step: `scoutctl connectors uncovered` lists the connected tools Scout doesn't read yet, and `scoutctl connectors custom connect --server '<name>'` adds one. Claude may write the definitions, so run it with `--dry-run` first to see what it would add.
 
-Scout drafts each definition for you through a headless Claude call: it reads the server's tool list and picks a few **read** tools for what's new (inbound), what you did (outbound) and what to look up on demand. It's meant to leave out tools that send, post, create, update or delete. Look the draft over and confirm it; it's saved in `~/Scout/connectors.custom.yaml` and survives upgrades. A tool that needs you to sign in first says so: sign in, then run `/scout-connect <server>` again.
+**Microsoft 365 is ready-made.** Connect it on claude.ai, and Scout adds Outlook mail, Outlook calendar, Teams, and SharePoint and OneDrive from definitions it ships, with no drafting. It first checks which of them your account really has: a personal Microsoft account has no Teams tools, so Scout leaves Teams out. The connector can also send mail and post in Teams; Scout turns those tools off for every Claude session in your Scout folder. To allow them there, remove `restrict_tools: true` from its entries in `connectors.custom.yaml`. The tool names come from Anthropic's published list and haven't been tried on a real Microsoft account yet. If they have changed, Scout drafts the definitions like any other tool's.
+
+For any other tool, Scout drafts each definition for you through a headless Claude call: it reads the server's tool list and picks a few **read** tools for what's new (inbound), what you did (outbound) and what to look up on demand. It's meant to leave out tools that send, post, create, update or delete. Look the draft over and confirm it; it's saved in `~/Scout/connectors.custom.yaml` and survives upgrades. A tool that needs you to sign in first says so: sign in, then run `/scout-connect <server>` again.
 
 ## Knowledge Graph
 
@@ -719,6 +722,8 @@ With sessions averaging ~$4 each, the default leaves room for ~2 sessions per 5-
 scoutctl budget set --daily-usd 100
 ```
 
+In Scout.app, a run skipped for this is named on the Today page, with a button that raises the daily budget enough for the next run to start (it asks first). `scoutctl budget usage` shows the same figures: today's spend, and the window's spend against the threshold.
+
 Re-run `scoutctl budget check --verbose` to confirm the new numbers. The change takes effect on the next scheduled run; no reassemble needed. (These limits are Scout's own estimate-based guard rails; your Claude plan's usage limits apply separately.)
 
 **A connector stopped working.**
@@ -754,14 +759,20 @@ Each run updates `~/Scout/action-items/action-items-YYYY-MM-DD.md` and the knowl
 **What about costs?**
 Run `/scout-status` to see the budget tracking section, or `scoutctl budget show`. The usage tracker logs every session's cost. The budget check automatically skips sessions when the rolling-window spend crosses the skip threshold. To inspect or adjust the limits, see *"My runs keep getting skipped because of budget"* above — the knobs are `daily_usd`, `window_hours`, `skip_at_pct` and `failure_backoff_minutes`, set with `scoutctl budget set`.
 
+**How do I back up Scout, or move it to another computer?**
+`scoutctl backup create` writes the whole Scout folder to one file, checks it, and leaves out keys and sign-ins. `scoutctl backup restore FILE` puts it back in an empty folder, sets up the scheduled jobs and lists what to sign in to again. The steps are in [Back up Scout, or move it to a new computer](https://github.com/Raven-Scout/Scout/blob/main/docs/moving-computers.md).
+
+**How do I pause Scout?**
+Run `scoutctl pause` in a terminal, or `scoutctl pause --until 2027-01-05` (also `12h`, `3d` or `2w`) to have it start again by itself. While it is paused no run starts, by schedule or by hand, and Scout sends no health alerts. A run that has already started finishes. `scoutctl resume` starts the schedule again: a run missed in the last few hours may start within minutes, and older ones are left out. `scoutctl pause --status` says whether it is paused, and so does `scoutctl health`.
+
 **How do I uninstall / start over?**
-See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-setup.md): it stops the scheduled jobs (launchd or cron) and deletes `~/Scout`, so copy out anything you want to keep first. If you stored a long-lived sign-in token, run `scoutctl auth clear` before that. Then remove the plugin with `claude plugin uninstall scout@scout-plugin`, and delete what is left: `rm -rf ~/.local/bin/scoutctl ~/.local/state/scout`.
+Run `scoutctl uninstall` in a terminal. It shows what it will remove and asks first (`--dry-run` only shows it). It stops the scheduled jobs, then removes the plugin, the engine, the stored sign-in token and Scout's settings on this computer. It never deletes your Scout folder: every note and its history stay. Run the installer again to come back to the same folder; to start empty, move or rename the folder first. In the Mac app, quit Scout before you uninstall, and drag it to the Trash afterwards.
 
 ## What Scout runs, reads and sends
 
 - **Runs.** Two launchd agents (`com.scout.schedule-tick`, `com.scout.heartbeat`), or two crontab lines on Linux, start headless `claude` sessions at the times in your schedule, plus extra ones when your budget allows and work is waiting, with `--permission-mode auto`. The plugin's hooks act inside those scheduled runs and inside a Scout folder; anywhere else they exit at once.
 - **Reads.** Your tools, through the connectors you have connected in Claude, with your own authorizations.
-- **Writes.** Files in your Scout folder (`~/Scout/` by default), committed to a local git repository on your machine. In your tools: the summary it sends you, and a Linear ticket when you ask it to change one.
+- **Writes.** Files in your Scout folder (`~/Scout/` by default), committed to a local git repository on your machine. In your tools: the summary it sends you, and what you ask it to change, such as a Linear ticket or blocks on your calendar.
 - **Sends to Claude.** What a session works on goes to Claude under your own Claude Code login, as with any Claude Code session.
 - **Contacts on its own.** GitHub (`github.com`, `api.github.com`, `raw.githubusercontent.com`) for the update check and release notes; `astral.sh` and PyPI when installing the engine. Only if you turn them on, with your own tokens: the Linear API (`api.linear.app`), Slack's search API (`slack.com`) for event triggers, the Telegram Bot API (`api.telegram.org`) for notifications and replies, and an Agnes server you name (see above).
 - **Sends to the Scout maintainers.** Nothing. There is no Scout server or account, and the plugin sends no analytics or telemetry.

@@ -455,7 +455,8 @@ final class AppState: ObservableObject {
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
         self.claudeSignIn = claudeSignIn
-        // Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab: `gatedEngine` and `gatedRunner`, above.
+        // Settings ▸ Agent copies ▸ Review (#550 V4b3), Settings ▸ Research from agents and the Changes tab:
+        // `gatedEngine` and `gatedRunner`, above.
         self.inboxReview = InboxReviewService(
             runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
@@ -651,6 +652,14 @@ final class AppState: ObservableObject {
         tracker.$entries
             .dropFirst()
             .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
+            .sink { _ in Task { await usage.refresh() } }
+            .store(in: &cancellables)
+        // A new budget (Settings, or "Raise the budget" on Today) moves the limit in the usage summary, so
+        // read it again then. The first settings are the launch read, which the line above already covers.
+        budgetSettings.$settings
+            .compactMap { $0 }
+            .removeDuplicates()
+            .dropFirst()
             .sink { _ in Task { await usage.refresh() } }
             .store(in: &cancellables)
 
@@ -1035,7 +1044,7 @@ final class AppState: ObservableObject {
         guard let installer else {
             liveUpgradeGeneration = nil
             if automatic { EngineUpgradeFailureMemo.claudeCodeMissing(target: engineRelease.engine.version).save(to: defaults) }
-            engineUpgradeError = "Claude Code wasn't found, so the engine can't be updated. Install Claude Code (or set its path in Settings ▸ Claude Code), then Retry."
+            engineUpgradeError = "Claude Code wasn't found, so the engine can't be updated. Install Claude Code (or set its path in Settings ▸ Advanced), then Retry."
             return
         }
         let ok = await installer.run(steps: EngineUpgrader.upgradeSteps, mode: .upgrade(vault: install.vault ?? scoutDirectory))

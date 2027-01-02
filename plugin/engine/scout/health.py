@@ -14,20 +14,23 @@ import os
 import platform
 import re
 import subprocess
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta, tzinfo
 from itertools import takewhile
 from pathlib import Path
+from typing import Any
 
 from scout import health_groups, run_state
+from scout import pause as owner_pause
 from scout import run_id as run_ids
 from scout.config import config_load_problem, resolve_timezone
 from scout.engine_checkout import WORKTREES_HINT, checkout_state
 from scout.errors import ConfigError
 from scout.health_groups import check_of, classify
-from scout.plural import count, have, last_runs_were_skipped, noun, the_last, were
+from scout.plural import agree, count, last_runs_were_skipped, noun, the_last, were
 from scout.schedule import OnMissPolicy, Schedule, SlotRuntime, SlotType, load_schedule
 from scout.scripts.rate_limit_reset import LOG_TAIL_BYTES, reset_from_log
 from scout.update_outcomes import UpdateOutcome
@@ -75,6 +78,7 @@ RECURRING_FAILURE_THRESHOLD = 3
 RECURRING_FAILURE_WINDOW = timedelta(hours=48)
 # A Claude usage limit that named its reset: runs wait for it (#424).
 PAUSED_FINDING_ID = "runs.paused"
+OWNER_PAUSED_FINDING_ID = "runs.paused_by_owner"  # scoutctl pause, not a usage limit
 # A run that failed today whose schedule hasn't finished since (UI audit R1). The trailing streak
 # (runs.failing) clears on any later success, so a failed morning briefing followed by a clean
 # consolidation read "healthy" all day; this keeps it yellow until that schedule itself finishes.
@@ -137,6 +141,14 @@ FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(
             _ERR + r"(?:(?:Claude Code )?couldn.{1,3}t verify your sign-in with Anthropic yet"
             r"|Claude Code .{0,80}?sign-in token was still being refreshed)"
+        ),
+    ),
+    # An account or organization that may not use Claude Code (run_failure.NO_ACCESS_PATTERN).
+    "no_access": (
+        re.compile(
+            r"(?:(?:API )?Error: )?(?:Your (?:account|organization) does not have access to Claude(?: Code)?"
+            r"|Your organization has disabled Claude subscription access)"
+            r"|Your account is on hold and can.{1,3}t (?:use|sign in to) Claude Code"
         ),
     ),
     # Claude Code's managed-settings gate (run_failure.ORG_SETTINGS_PATTERN). The line goes on to name the
@@ -238,7 +250,8 @@ class OutcomeRow:
     claude_ai_tools: int | None = None
     claude_ai_servers: int | None = None
     # Why the budget gate skipped the run (skipped_budget only, #919): a limit that lifts by itself (usage_limit,
-    # rate_limit, recent_failure) or a cap the owner set (cost_cap, token_cap). None for rows from older runners.
+    # rate_limit, recent_failure) or a cap the owner set (cost_cap, token_cap), or the owner's
+    # pause (paused). None for rows from older runners.
     skip_reason: str | None = None
     # When a run the queue started (#936) first asked for the session lock: its `queued` row's start. None for a run
     # that was never queued, and for rows from older runners.
@@ -257,6 +270,9 @@ class OutcomeRow:
     # commits that attempt had made. False / None when it wasn't resumed, and for rows from older runners.
     resumed: bool = False
     resume_commits: int | None = None
+    # The commits of a run that died partway (failure_class interrupted, #1181; scout.lost_runs, which wrote its row):
+    # the next run of its slot continues from them. None for any other row, and when they couldn't be counted.
+    lost_commits: int | None = None
 
 
 @dataclass(frozen=True)
@@ -271,7 +287,7 @@ class Finding:
     detail: str | None = None
     # Absolute path of that run's log, when it is still on disk.
     log: str | None = None
-    # When a usage-limit pause lifts (runs.paused only).
+    # When a usage-limit pause lifts (runs.paused), or the owner's own (runs.paused_by_owner).
     until: datetime | None = None
     # A stable code for why, where clients word a finding by its cause rather than its kind; None for most.
     # ASLEEP_SKIP_CAUSE: a Skip schedule's run dropped because the Mac was asleep (slot.asleep_skipped, and a
@@ -421,6 +437,7 @@ def _parse_row(obj: object) -> OutcomeRow | None:
         plugin_version=_opt_token(obj.get("plugin_version"), _VERSION_RE),
         resumed=obj.get("resumed") is True,
         resume_commits=_opt_nonneg(obj.get("resume_commits")) if obj.get("resumed") is True else None,
+        lost_commits=_opt_nonneg(obj.get("lost_commits")),
     )
 
 
@@ -461,7 +478,7 @@ _SIGN_INS = frozenset({"login", "token", "environment"})
 # The reasons a budget skip records (budget_check's codes, and the runner's token_cap).
 BUDGET_CHECK_FAILED = "check_failed"  # the check crashed or never started: it decided nothing
 BUDGET_SKIP_REASONS = frozenset(
-    {"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap", BUDGET_CHECK_FAILED}
+    {"usage_limit", "rate_limit", "recent_failure", "cost_cap", "token_cap", "paused", BUDGET_CHECK_FAILED}
 )
 # A failure class is a snake_case code; a run log is a bare file name under .scout-logs/; a commit is hex.
 _FAILURE_CLASS_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -535,7 +552,7 @@ def _tail_text(path: Path, *, max_bytes: int = 65536) -> str:
 
 
 # Classes whose line carries a name after the error itself (the organization's): only the match is quoted.
-_MATCH_ONLY_CLASSES = frozenset({"org_settings"})
+_MATCH_ONLY_CLASSES = frozenset({"no_access", "org_settings"})
 
 
 def failure_line(log: Path, failure_class: str) -> str | None:
@@ -814,12 +831,19 @@ _START_TIMEOUT_FIX = (
     "remove that variable, or turn the watch off: budget.per_runtime.claude-code.session_start_seconds: off "
     "in scout-config.yaml"
 )
-# Failure classes where no session started and nothing needs repair: a streak of only these stays yellow
+# The runner died before it could finish (failure_class interrupted; scout.lost_runs wrote its row).
+_INTERRUPTED_FIX = (
+    "These runs were cut off partway: the computer restarted or lost power, or something ended Scout. Scout tries "
+    "such a run once more by itself while it is still due: from the commits it had made, or from the start when it "
+    "had made none. If it keeps happening, check why the computer restarts while Scout is running"
+)
+# Failure classes where nothing needs repair, most because no session started: a streak of only these stays yellow
 # until it has cost as many runs as a recurring failure does, and its fix says what happened.
 _SELF_CLEARING_FIX = {
     "auth_race": _AUTH_RACE_FIX,
     "org_settings": _ORG_SETTINGS_FIX,
     "start_timeout": _START_TIMEOUT_FIX,
+    "interrupted": _INTERRUPTED_FIX,
 }
 
 # Scout's engine didn't answer when the run failed (failure_class engine_unreachable), so nothing could say why, or
@@ -830,7 +854,18 @@ _ENGINE_UNREACHABLE_FIX = (
     "what Claude Code printed"
 )
 
+# Claude refused the account itself (failure_class no_access): no run can work until its plan or its owner changes that.
+_NO_ACCESS_FIX = (
+    "Claude says this account can't use Claude Code, which Scout runs on. Sign in again with an account that has a "
+    "paid Claude plan: open Terminal and run claude auth login. If the account belongs to a company, ask whoever "
+    "manages its Claude plan to allow Claude Code. If Claude says the account is on hold, see https://claude.ai/restricted"
+)
+
+# What runs.failed_today says first for these classes, whose log can't: the engine or the runner was gone.
+_NAMED_FIX = {"engine_unreachable": _ENGINE_UNREACHABLE_FIX, "interrupted": _INTERRUPTED_FIX}
+
 _RECURRING_FIX = {
+    "no_access": _NO_ACCESS_FIX,
     "engine_unreachable": _ENGINE_UNREACHABLE_FIX,
     "budget": (
         "These runs reached the per-session cap (claude --max-budget-usd, set by connectors.inputs.max_budget "
@@ -1003,7 +1038,7 @@ def failed_today_finding(
         since=first,
         summary=summary,
         fix=(
-            (f"{_ENGINE_UNREACHABLE_FIX}. " if newest.failure_class == "engine_unreachable" else "")
+            (f"{_NAMED_FIX[newest.failure_class]}. " if newest.failure_class in _NAMED_FIX else "")
             + f"Read the failed run's log{log_hint}. This clears when "
             f"{'that schedule' if len(found) == 1 else 'each schedule'} next finishes a run, or run it again now."
         ),
@@ -1117,8 +1152,8 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                 findings.append(limit)
         else:
             log_hint = f": .scout-logs/{newest.log}" if newest.log else ""
-            # A streak of sign-in races, or of runs that never got a session (_SELF_CLEARING_FIX), only: nothing
-            # to repair, so it stays yellow until it has cost as many runs as a recurring failure does, and says
+            # A streak of sign-in races, of runs that never got a session or were cut off (_SELF_CLEARING_FIX), only:
+            # nothing to repair, so it stays yellow until it has cost as many runs as a recurring failure does, and says
             # what it is rather than sending anyone to the doctor.
             races = all(r.failure_class in _SELF_CLEARING_FIX for r in failed)
             # Only usage limits, and the newest has lifted: the gate is open and the next run may pass, so yellow too
@@ -1136,6 +1171,8 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     fix=(
                         _SELF_CLEARING_FIX[newest.failure_class]
                         if races
+                        else _NO_ACCESS_FIX
+                        if newest.failure_class == "no_access"
                         else f"{_ENGINE_UNREACHABLE_FIX}{log_hint}"
                         if newest.failure_class == "engine_unreachable"
                         else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}"
@@ -2546,6 +2583,67 @@ def delegate_state_unchecked(env: Mapping[str, str] | None = None) -> bool:
     return False
 
 
+_WAITING_KINDS = {
+    "observation": "observation",
+    "comment": "comment",
+    "op": "task change",
+    "note_edit": "note edit",
+    "document": "document",
+}
+
+
+def _waiting_words(box: Mapping[str, Any]) -> str:
+    """What waits in one inbox for the owner, the oldest over a week: how much, of which kinds, how much of it one
+    bulk accept could take, and what already expired. Counts only."""
+    n = box["review"]
+    words = f"{count(n, 'proposal')} {agree(n, 'waits', 'wait')} for your review, the oldest for over a week"
+    kinds = [count(k, _WAITING_KINDS[kind]) for kind, k in (box.get("kinds") or {}).items() if kind in _WAITING_KINDS]
+    if kinds:
+        words += f" ({', '.join(kinds)})"
+    ready = min(box.get("bulk_ready") or 0, 50)  # delegate_batches.MAX_ITEMS
+    if ready > 1:
+        words += f"; {ready} can be accepted together"
+    if box.get("expired"):
+        words += f"; {box['expired']} expired unread"
+    return words
+
+
+def _stray_findings(vault: Path, now: datetime) -> list[Finding]:
+    """A commit that says it accepted a proposal, which Scout's own record of that accept doesn't match."""
+    from scout.delegate_records import load, recent_strays
+    from scout.repo_sync import RepoSyncError
+
+    try:
+        strays = recent_strays(load(vault), now)
+    except RepoSyncError as e:
+        return [
+            Finding(
+                id="delegate.inbox_batches",
+                severity="yellow",
+                since=None,
+                summary=f"The record of your bulk reviews can't be trusted ({e.code}), so no agent's proposal can be "
+                "accepted",
+                fix="Move .scout-state/delegate-inbox/batches.json aside. What each batch did is in the signed inbox "
+                "state too, so batches can still be undone",
+                source="state",
+            )
+        ]
+    if not strays:
+        return []
+    commits = ", ".join(sorted({s["commit"][:12] for s in strays}))
+    return [
+        Finding(
+            id="delegate.inbox_stray",
+            severity="yellow",
+            since=None,
+            summary=f"{count(len(strays), 'commit')} {agree(len(strays), 'says', 'say')} you accepted an agent's "
+            f"proposal, but {agree(len(strays), 'does', 'do')}n't match Scout's record of it: {commits}",
+            fix="Look at each with: git show <commit>. Nothing was recorded as accepted because of it",
+            source="state",
+        )
+    ]
+
+
 def delegate_inbox_findings(
     vault: Path, *, now: datetime | None = None, env: Mapping[str, str] | None = None
 ) -> list[Finding]:
@@ -2575,7 +2673,7 @@ def delegate_inbox_findings(
             )
         ]
     now = now or datetime.now(UTC)
-    found = []
+    found = _stray_findings(vault, now)
     for key, box in inboxes.items():
         if box["last_error"]:
             found.append(
@@ -2609,9 +2707,8 @@ def delegate_inbox_findings(
                     id="delegate.inbox_waiting",
                     severity="yellow",
                     since=reviewed,
-                    summary=f"Delegate inbox {key}: {count(box['review'], 'proposal')} {have(box['review'])} "
-                    "waited over a week for your review (observations and comments)",
-                    fix="Look at them with: scoutctl inbox review",
+                    summary=f"Delegate inbox {key}: {_waiting_words(box)}",
+                    fix="Look at them in the app (Settings, Agent copies, Review), or with: scoutctl inbox review",
                     source="state",
                 )
             )
@@ -2936,6 +3033,12 @@ def _schedule_findings(
     judged = 0
     asleep = read_asleep_skips(vault) if any(s.on_miss is OnMissPolicy.SKIP for s in schedule.values()) else {}
     start_failures = _start_failures(vault, now=now)
+    pauses = owner_pause.read(vault)
+
+    def unpaused(since: datetime) -> timedelta:
+        """How long ago ``since`` was, without the time the owner had Scout paused: nothing was due then."""
+        return now - since - owner_pause.paused_time(pauses, since, now)
+
     stood_in = _stood_in_for(vault, schedule, fires, now=now)
     for slot in schedule.values():
         failed = start_failures.get(slot.key)
@@ -2964,12 +3067,12 @@ def _schedule_findings(
         if skip is not None and now - skip.at <= ASLEEP_SKIP_NOTE_WINDOW:
             slot_findings.append(_asleep_skip_finding(key, skip))
         # Dropped on purpose for a later one of its type that did fire: not missed, however long it goes on.
-        if key in stood_in and now - stood_in[key] <= timedelta(hours=2 * gap + mw):
+        if key in stood_in and unpaused(stood_in[key]) <= timedelta(hours=2 * gap + mw):
             overdue = False
         elif fire is None:
-            overdue = ref is not None and now - ref > timedelta(hours=gap + mw)
+            overdue = ref is not None and unpaused(ref) > timedelta(hours=gap + mw)
         else:
-            overdue = now - fire > timedelta(hours=2 * gap + mw)
+            overdue = unpaused(fire) > timedelta(hours=2 * gap + mw)
         if fire is None:
             if overdue:
                 never_fired += 1
@@ -3287,6 +3390,25 @@ def _days_text(days: float) -> str:
     return f"{n} day{'' if n == 1 else 's'}"
 
 
+def _merged(spans: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """``spans`` (both ends included) sorted, with those that overlap or touch joined; one that ends before it
+    starts holds no moment and is left out. What :func:`_inside` searches: the ledger keeps every run ever made,
+    so asking each span about each commit took seconds after a few years."""
+    out: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(span for span in spans if span[0] <= span[1]):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
+
+
+def _inside(when: datetime, merged: list[tuple[datetime, datetime]]) -> bool:
+    """Whether ``when`` is in one of the spans :func:`_merged` gave."""
+    i = bisect_right(merged, when, key=lambda span: span[0])
+    return i > 0 and when <= merged[i - 1][1]
+
+
 def lane_findings(
     vault: Path,
     schedule: Schedule | None,
@@ -3348,6 +3470,7 @@ def lane_findings(
             if row.log:
                 ledger_logs[lane].append(row.log)
 
+    covered = {lane: _merged(spans) for lane, spans in windows.items()}
     output: dict[str, datetime] = {}
     for when, subject in commits:
         words = subject.split()
@@ -3357,12 +3480,13 @@ def lane_findings(
         if named in lanes:
             owners = {named}
         else:
-            owners = {lane for lane, spans in windows.items() if any(s <= when <= f for s, f in spans)}
+            owners = {lane for lane, spans in covered.items() if _inside(when, spans)}
         for lane in owners:
             if lane not in output or when > output[lane]:
                 output[lane] = when
 
     findings: list[Finding] = []
+    pauses = owner_pause.read(vault)
     for lane in sorted(lanes):
         slots = lanes[lane]
         weekdays = tuple(d for key in slots for d in schedule[key].weekdays)
@@ -3370,9 +3494,16 @@ def lane_findings(
         commit_dt = output.get(lane)
         fire_dt = max((fires[k] for k in slots if k in fires), default=None)
         commit_age, fire_age = _days(now, commit_dt), _days(now, fire_dt)
-        observed = _days(now, min((s for s, _ in windows[lane]), default=None))
+        first = min((s for s, _ in windows[lane]), default=None)
+        observed = _days(now, first)
+        # Judged without the time the owner had Scout paused; the summary still says the whole time.
+        if observed is not None and first is not None:
+            observed -= owner_pause.paused_time(pauses, first, now) / timedelta(days=1)
+        quiet = commit_age
+        if quiet is not None and commit_dt is not None:
+            quiet -= owner_pause.paused_time(pauses, commit_dt, now) / timedelta(days=1)
 
-        if commit_age is not None and commit_age < dark:
+        if quiet is not None and quiet < dark:
             continue  # OK, or DEGRADED (inside the dark budget): not worth a finding
         if commit_age is None and (observed is None or observed < dark):
             continue  # NO DATA YET: not observed for the lane's whole dark budget
@@ -3441,6 +3572,37 @@ def _update_words(row: UpdateOutcome) -> str:
         "held": f"on hold: {row.detail}",
         "failed": f"the update to {target} failed at the {row.step} step",
     }[row.result]
+
+
+def owner_pause_findings(vault: Path, *, now: datetime) -> list[Finding]:
+    """A note while the owner has Scout paused, so a quiet week explains itself. A pause file that can't be read
+    also holds every run, and that one is the owner's to put right."""
+    paused = owner_pause.active(vault, now)
+    if paused is None:
+        return []
+    if not paused.readable:
+        return [
+            Finding(
+                id="runs.pause_unreadable",
+                severity="red",
+                since=paused.since,
+                summary="Scout is paused: its pause file (.scout-state/pause.json) can't be read, so no run starts.",
+                fix="Run scoutctl resume to start runs again, or scoutctl pause to stay paused.",
+                source="schedule",
+            )
+        ]
+    until = f"until {iso_z(paused.until)}" if paused.until is not None else "until you resume it"
+    return [
+        Finding(
+            id=OWNER_PAUSED_FINDING_ID,
+            severity="note",
+            since=paused.since,
+            summary=f"You paused Scout: no run starts {until}.",
+            fix="Nothing to fix. To start runs again now: scoutctl resume",
+            source="schedule",
+            until=paused.until,
+        )
+    ]
 
 
 def update_findings(vault: Path, rows: list[UpdateOutcome], *, now: datetime) -> list[Finding]:
@@ -3862,7 +4024,17 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     refused = refused_call_findings(vault=vault, now=now)
     pushes = engine_push_findings(home=home, now=now) + engine_clone_findings(home=home, now=now)
     return build_report(
-        found + sched + lanes + updates + engine + config + delegates + edits + refused + pushes,
+        found
+        + owner_pause_findings(vault, now=now)
+        + sched
+        + lanes
+        + updates
+        + engine
+        + config
+        + delegates
+        + edits
+        + refused
+        + pushes,
         now=now,
         last_ok_at=_last_ok_at(rows),
         slots=slots,

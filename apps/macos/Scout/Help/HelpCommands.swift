@@ -51,6 +51,8 @@ nonisolated enum SettingsAnchor {
     static let runProtection = "settings-run-protection"
     /// Engine ▸ Sign-in, which a Health item about the runs' sign-in opens at.
     static let signIn = "settings-sign-in"
+    /// Runs ▸ Budget, which a run skipped for being over budget opens at.
+    static let budget = "settings-budget"
 }
 
 /// The actions Help ▸ … and Settings ▸ Engine ▸ Troubleshooting share, so the

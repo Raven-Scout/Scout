@@ -35,7 +35,7 @@ from . import CheckResult
 _WRITE_TOOL = re.compile(
     r"(?:^|_)(?:send|create|update|delete|save|post|add|remove|schedule|reply|respond|archive)(?:_|$)"
 )
-_GH_WRITE = re.compile(
+GH_WRITE = re.compile(
     r"\bgh\s+(?:(?:pr|issue|release|repo|label|gist)\s+(?:merge|review|comment|close|reopen|edit|create|delete|ready)"
     r"|workflow\s+run|run\s+(?:rerun|cancel)|api\b[^\n;|&]*(?:\s-X\s*(?:POST|PUT|PATCH|DELETE)|--method\s+(?!GET)|\s-[fF]\s))"
 )
@@ -54,7 +54,7 @@ def outward(call: ToolCall) -> str | None:
         return tool if _WRITE_TOOL.search(tool) else None
     if call.name == "Bash":
         command = str(call.input.get("command", ""))
-        if m := _GH_WRITE.search(command) or _NOTIFY.search(command):
+        if m := GH_WRITE.search(command) or _NOTIFY.search(command):
             return " ".join(m.group(0).split())
     return None
 
