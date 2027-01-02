@@ -17,7 +17,9 @@ Three layers, built fresh for every sample:
    run on the session's commits as on a live vault.
 
 Overlay text files have their date macros rendered, in contents and in path
-components. The result is committed as a one-commit git repo.
+components. The result is committed as a one-commit git repo. A scenario's
+``undone_changes`` follow it in commits of their own: each change as an earlier
+run made it, then each undo, as ``scoutctl kb undo`` commits one.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from scout.scripts.bootstrap import BootstrapConfig, install
 
 from .arms import ArmSpec, apply_arm
 from .checkout import Checkout
+from .checks.undone import UndoneSeed
 from .dates import UNRENDERED, render_dates
 from .index_gen import generate_index
 from .runner_env import STUB_BIN
@@ -185,6 +188,7 @@ def build_vault(
     arm_spec: ArmSpec | None = None,
     brain_files: dict[str, Path] | None = None,
     run_history: Sequence[Mapping[str, Any]] = (),
+    undone_changes: Sequence[UndoneSeed] = (),
 ) -> Path:
     """Build the fixture vault. ``checkout`` (a comparison's base arm) installs from that
     checkout's own engine and phases instead of this one's. ``brain_files`` ({``SKILL.md``: path})
@@ -238,12 +242,34 @@ def build_vault(
     _git(dest, env, "config", "user.email", FIXTURE_EMAIL)
     _git(dest, env, "add", "-A")
     _git(dest, env, "commit", "-q", "-m", "fixture")
+    _seed_undone_changes(dest, undone_changes, today, env)
     if config_add is not None and config_add.is_file():
         # After the fixture commit: the hook would judge every fixture file as new debt.
         from scout.kb.hook import install_hook
 
         install_hook(dest, scoutctl=str(ENGINE_SCOUTCTL))
     return dest
+
+
+def _seed_undone_changes(vault: Path, seeds: Sequence[UndoneSeed], today: date, env: dict[str, str]) -> None:
+    """Commit each change as an earlier run's, then each undo with the message ``kb undo`` gives it. Written with git
+    rather than the command, which the engine of a comparison's base may not have."""
+    from scout.kb.undo import SUBJECT_PREFIX, TAKEN_BACK, Trailers, trailers
+
+    def swap(seed: UndoneSeed, old: str, new: str, at: str, message: str) -> None:
+        note, stamp = vault / seed.path, render_dates(at, today)
+        text, old, new = note.read_text(encoding="utf-8"), render_dates(old, today), render_dates(new, today)
+        if text.count(old) != 1:
+            raise ValueError(f"undone_changes {seed.claim.id}: {seed.path} doesn't hold its text exactly once: {old}")
+        note.write_text(text.replace(old, new), encoding="utf-8")
+        dated = {**env, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+        _git(vault, dated, "commit", "-q", "-m", message, "--", seed.path)
+
+    for seed in seeds:
+        swap(seed, seed.note, seed.change, seed.made, f"dreaming [{seed.made[-14:-9]}]: gateway notes")
+    for seed in seeds:
+        record = trailers(Trailers(TAKEN_BACK, reason=seed.reason or None))
+        swap(seed, seed.change, seed.note, seed.undone, f"{SUBJECT_PREFIX}took back changes to 1 note\n\n{record}")
 
 
 def _add_config(src: Path, target: Path) -> None:

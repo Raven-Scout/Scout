@@ -1,0 +1,13 @@
+{
+  "messages": [
+    {
+      "channel": "D0123456780",
+      "user": "U0123456780",
+      "user_name": "Priya",
+      "ts": "1700000000.000100",
+      "date": "{{d-3}}T10:20:00Z",
+      "text": "I own the API gateway from today, so send gateway questions to me.",
+      "permalink": "https://acme-co.slack.com/archives/C0123456789/p1700000000000100"
+    }
+  ]
+}

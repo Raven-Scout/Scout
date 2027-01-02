@@ -121,7 +121,11 @@ PLUGIN_ROOT = Path(__file__).parent.parent.parent.parent
 # note that quotes one, and only the hosted briefing had the rule. DREAMING also gains the inline-comment step's line
 # on a marker that arrived in copied text (+~63). The pins absorb drift already on main, which had left RESEARCH 4
 # tokens under its limit, RESPOND 99 and DREAMING 123. SKILL stays inside its headroom.
-PINS = {"SKILL": 47_194, "DREAMING": 25_317, "RESEARCH": 12_160, "RESPOND": 6_582}
+# 2026-12-27 (changes the owner undid, follow-up to `scoutctl kb undo`): DREAMING re-pinned to its measure
+# (25,317 -> 25,914). kb-management's "Changes … Undid" (+~450, in SKILL too, inside its headroom) is the only place a
+# run learns not to make an undone change again, what counts as new evidence and that it goes to the review queue;
+# feedback processing reads each undo as a signal (+~145).
+PINS = {"SKILL": 47_194, "DREAMING": 25_914, "RESEARCH": 12_160, "RESPOND": 6_582}
 GROWTH = 0.05
 SHRINK = 0.10
 

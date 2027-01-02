@@ -112,7 +112,7 @@ def validate(name: str, *, today: date, work: Path) -> Validation:
     try:
         build_vault(
             vault, today=today, scenario_dir=scenario.files, connectors=scenario.connectors,
-            run_history=scenario.run_history,
+            run_history=scenario.run_history, undone_changes=scenario.undone_changes,
         )  # fmt: skip
         if scenario.start_in == "repo":
             build_repo(scenario.files / "repo", start_folder(scenario, work / name), today)

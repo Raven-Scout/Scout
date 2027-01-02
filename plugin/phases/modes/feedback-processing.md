@@ -40,6 +40,8 @@ scripts/scoutctl engagement record dm-reaction --surface slack-dm --ref <bot ts>
 
 The command prints nothing when it records a new signal. **`already recorded` means an earlier run handled that signal: skip it in Steps 1b–1d.** Steps 1b–1d work on new signals only. On the first run under this rule, a new signal older than the last dreaming run (its row in the newest `knowledge-base/session-log/` shard) may already have been handled: check the mistake audit's evidence before acting on it again. If the command fails, handle the signal anyway and note the error in the run notes.
 
+**Note changes {{USER_NAME}} undid are feedback too.** Take each row of `undone_changes` in `.scout-cache/session-context.json` (*Changes {{USER_NAME}} Undid*) as one signal, dated `undone_at`: with a `reason`, a correction with context; without one, a negative flag on that change alone, so don't guess at why. Name it `undo <commit>` in the mistake audit's evidence. If the audit already has that name, an earlier run handled it: skip it. Two undos of the same change mean a run made it again: a recurrence.
+
 ***
 
 ### Step 1b: Classify Feedback Signals
@@ -95,7 +97,7 @@ Based on the classified signals and mistake audit updates, determine what change
 | Target File | Autonomy Level | Action |
 |---|---|---|
 | `knowledge-base/scout-mistake-audit.md` | **Direct edit** | Apply updates from Step 1c immediately |
-| KB files (content corrections) | **Direct edit** | Fix factual errors identified by feedback (e.g., wrong status, wrong person, outdated info) |
+| KB files (content corrections) | **Direct edit** | Fix factual errors identified by feedback (e.g., wrong status, wrong person, outdated info). An undone change needs no fix: the note is already back. Never make it again here |
 | Brain rules (`phases.local/`), `scripts/` | **Direct edit, or governance file** | Additive, corrective, large, structural or uncertain: edit directly; each commit is a change on the changes map, tested and undoable (Step 1e), and carries the change trailers (Step 1f). Governance or safety gating: a `governance-pending/` file (below). |
 | New KB files or structural changes | **Direct edit** | Only if supported by clear evidence from multiple feedback signals |
 
