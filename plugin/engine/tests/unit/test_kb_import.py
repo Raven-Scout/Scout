@@ -803,3 +803,109 @@ def test_links(link: str, want: str) -> None:
 def test_a_link_to_a_note_that_isnt_coming_in_stays_as_written() -> None:
     done = rewrite("[[Top]] [t](Top.md)", "Here.md", "new/Here.md", Folder(["Top.md"]), lambda _rel: None)
     assert done.text == "[[Top]] [t](Top.md)" and done.missing == 2
+
+
+# ----- a copy edited here, once its folder has moved ---------------------------------------------
+
+
+def test_a_copy_edited_here_survives_the_imports_after_a_move(vault: Path, folder: Path, tmp_path: Path) -> None:
+    _import(vault, folder)
+    mine = _copy(vault, "Lake House")
+    mine.write_text(mine.read_text() + "Written in Scout.\n")
+    now = tmp_path / "moved" / "Vault"
+    now.parent.mkdir()
+    folder.rename(now)
+    _import(vault, now, name="my-notes", moved=True)
+    _put(now, {"2026-12-20.md": "Another day.\n"})
+    plan = _import(vault, now)
+    assert not plan.new and len(plan.changed) == 1
+    assert plan.edited == [mine.relative_to(vault).as_posix()]
+    assert mine.read_text().endswith("Written in Scout.\n")
+
+
+def test_a_note_is_new_though_an_edited_copy_of_another_folder_has_its_place(
+    vault: Path, folder: Path, tmp_path: Path
+) -> None:
+    _import(vault, folder)
+    other = tmp_path / "Another"
+    _put(other, {"Boat Plans.md": "The other folder's.\n", "Rest.md": "More.\n"})
+    _import(vault, other)
+    put_here = vault / INTO / "Boat Plans.md"
+    (vault / "knowledge-base/personal/imported/another/Boat Plans.md").rename(put_here)
+    put_here.write_text(put_here.read_text() + "Written in Scout.\n")
+    _put(folder, {"Boat Plans.md": "This folder's.\n"})
+    plan = _import(vault, folder)
+    (new,) = plan.new
+    assert not plan.edited and "This folder's." in (vault / new.path).read_text()
+    assert put_here.read_text().endswith("Written in Scout.\n")
+
+
+@pytest.mark.parametrize("to", ["people", "personal/imported/another"])
+def test_after_a_move_an_edited_copy_is_known_wherever_the_owner_put_it(
+    vault: Path, folder: Path, tmp_path: Path, to: str
+) -> None:
+    _put(folder, {"Boat Plans.md": "This folder's.\n"})
+    _import(vault, folder)
+    other = tmp_path / "Another"
+    _put(other, {"Rest.md": "More.\n"})
+    _import(vault, other)
+    here, away = _copy(vault, "Lake House"), vault / INTO / "Boat Plans.md"
+    for edited in (here, away):
+        edited.write_text(edited.read_text() + "Written in Scout.\n")
+    (vault / "knowledge-base" / to).mkdir(parents=True, exist_ok=True)
+    away = away.rename(vault / "knowledge-base" / to / "Boat Plans.md")
+    mine = sorted(p.relative_to(vault).as_posix() for p in (here, away))
+    for where in ("first", "second"):  # its folder moves twice
+        now = tmp_path / where / "Vault"
+        now.parent.mkdir()
+        folder = folder.rename(now)
+        assert not _import(vault, now, name="my-notes", moved=True).new
+        plan = _import(vault, now)
+        assert not plan.writes and sorted(plan.edited) == mine
+    _put(other, {"Boat Plans.md": "The other folder's.\n"})
+    assert [w.source for w in _import(vault, other).new] == ["Boat Plans.md"]
+
+
+@pytest.mark.parametrize("ends", ["\n", "\r\n"])
+def test_a_copy_whose_header_no_longer_parses_is_still_known(vault: Path, folder: Path, ends: str) -> None:
+    _put(folder, {"- it's a plan.md": "Plans.\n"})
+    _import(vault, folder)
+    (mine,) = [p for p in (vault / INTO).rglob("*.md") if "a plan" in p.name]
+    broken = mine.read_text().replace("---\n", "---\nbad: [x\n", 1).replace("\n", ends)
+    mine.write_bytes(broken.encode())
+    plan = im.plan_import(vault, folder)
+    assert not plan.writes and plan.edited == [mine.relative_to(vault).as_posix()]
+
+
+def test_an_import_keeps_its_folder_when_a_copy_stands_in_another_ones(
+    vault: Path, folder: Path, tmp_path: Path
+) -> None:
+    _import(vault, folder)
+    other = tmp_path / "Another"
+    _put(other, {"Rest.md": "More.\n"})
+    _import(vault, other)
+    mine = _copy(vault, "Lake House")
+    mine.rename(vault / "knowledge-base/personal/imported/another/Lake House.md")
+    assert im.plan_import(vault, folder).into == INTO
+    first, second = tmp_path / "Zebra", tmp_path / "Aardvark"  # as many copies there as in its own
+    _put(first, {"One.md": "1\n", "Two.md": "2\n"})
+    _put(second, {"Three.md": "3\n"})
+    _import(vault, first)
+    _import(vault, second)
+    top = vault / "knowledge-base/personal/imported"
+    (top / "zebra/One.md").rename(top / "aardvark/One.md")
+    assert im.plan_import(vault, first).name == "zebra"
+
+
+def test_no_new_copy_is_written_over_another_folders(vault: Path, folder: Path, tmp_path: Path) -> None:
+    _import(vault, folder)
+    other = tmp_path / "Work"
+    _put(other, {"Boat Plans.md": "The other folder's.\n"})
+    _import(vault, other)
+    theirs = vault / "knowledge-base/personal/imported/work/Boat Plans.md"
+    put_here = vault / INTO / "Boat Plans.md"
+    theirs.rename(put_here)
+    was = put_here.read_bytes()
+    _put(folder, {"Boat Plans.md": "This folder's.\n"})
+    (new,) = _import(vault, folder).new
+    assert put_here.read_bytes() == was and new.path != put_here.relative_to(vault).as_posix()

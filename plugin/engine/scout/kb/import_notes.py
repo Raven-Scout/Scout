@@ -43,6 +43,7 @@ import itertools
 import os
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -127,6 +128,7 @@ class Copy:
     intact: bool  # still, byte for byte, what an import wrote
     opened: frozenset[str] = frozenset()  # the names it was given that aren't private words
     kept: frozenset[str] = frozenset()  # and those in its header that are
+    was: frozenset[str] = frozenset()  # the ids its folder had before it moved
 
 
 @dataclass
@@ -332,10 +334,12 @@ def _intact(data: bytes) -> bool:
     return m is not None and hashlib.sha256(data[: m.start()] + data[m.end() :]).hexdigest() == m[1].decode()
 
 
-def _note_copy(note: Note, path: str, opened: frozenset[str], import_id: str, folder: Folder,
+def _note_copy(note: Note, path: str, opened: frozenset[str], import_id: str, was: frozenset[str], folder: Folder,
                landing: Callable[[str], str | None]) -> tuple[bytes, Rewritten]:  # fmt: skip
     done = rewrite(note.body, note.rel, path, folder, landing)
     header: dict[str, Any] = {"visibility": VISIBILITY, "imported_from": note.rel, "import_id": import_id}
+    if was:
+        header["import_was"] = sorted(was)
     header |= _kept_naming(note, path, opened)
     if opened:
         header["open_names"] = sorted(opened)
@@ -359,18 +363,21 @@ def _copy_of(path: str, data: bytes) -> Copy | None:
     except yaml.YAMLError:
         header = None
     if not isinstance(header, dict):  # edited until it no longer parses: it still says what it is
-        header = {
-            key: found[1].strip("'\"")
-            for key in ("imported_from", "import_id")
-            if (found := re.search(rf"^{key}: (.+)$", text, re.MULTILINE))
-        }
+        header = {}
+        for key in ("imported_from", "import_id"):
+            if found := re.search(rf"^{key}: ([^\r\n]+)", text, re.MULTILINE):
+                try:
+                    header |= load_frontmatter_yaml(found[0])
+                except (yaml.YAMLError, ValueError, TypeError):
+                    header[key] = found[1].strip("'\"")
     source, import_id = header.get("imported_from"), header.get("import_id")
     if not isinstance(source, str) or import_id is None:
         return None
-    opened = header.get("open_names")
+    opened, was = header.get("open_names"), header.get("import_was")
     kept = {n for values in _naming(header).values() for n in values}
     return Copy(path, source, str(import_id), _intact(data),
-                frozenset(map(str, opened)) if isinstance(opened, list) else frozenset(), frozenset(kept))  # fmt: skip
+                frozenset(map(str, opened)) if isinstance(opened, list) else frozenset(), frozenset(kept),
+                frozenset(map(str, was)) if isinstance(was, list) else frozenset())  # fmt: skip
 
 
 # ----- names -------------------------------------------------------------------------------------
@@ -528,11 +535,15 @@ def _vault_notes(vault: Path) -> tuple[dict[str, tuple[str, bool]], list[Copy], 
 def _pick_name(folder: Path, name: str | None, import_id: str, copies: Sequence[Copy], moved: bool) -> str:
     """The import's folder name in the vault: the one it has already, else ``name``, else the folder's own."""
     top = "/".join(IMPORTED) + "/"
-    held: dict[str, set[str]] = {}  # name -> the folders its copies came from
+    held: dict[str, Counter[str]] = {}  # name -> how many copies it has of each folder
     for c in copies:
         if c.path.startswith(top):
-            held.setdefault(c.path[len(top) :].split("/")[0], set()).add(c.import_id)
-    before = sorted(n for n, ids in held.items() if import_id in ids)
+            held.setdefault(c.path[len(top) :].split("/")[0], Counter())[c.import_id] += 1
+    # Most of its copies first, then the fewest of other folders: the owner may have moved some into another import's.
+    before = sorted(
+        (n for n, ids in held.items() if import_id in ids),
+        key=lambda n: (-held[n][import_id], held[n].total(), n),
+    )
     if name is not None and not _NAME.fullmatch(name):
         raise ImportRefused("refused: --name takes up to 40 lowercase letters, digits and hyphens")
     if before:
@@ -550,6 +561,25 @@ def _pick_name(folder: Path, name: str | None, import_id: str, copies: Sequence[
     if moved and name not in held:
         raise ImportRefused(f"refused: nothing is imported as {name}, so there is nothing --moved could mean")
     return name
+
+
+def _former_ids(copies: Sequence[Copy], into: str, import_id: str) -> frozenset[str]:
+    """The ids this folder had before it moved. Its copies say so (``import_was``) once an import with --moved wrote
+    them; until then, the ids most of whose copies in the imports' folders are in ``into``.
+
+    One copy the owner put there from another import doesn't count, as the rest of that import is elsewhere."""
+    top = "/".join(IMPORTED) + "/"
+    where: dict[str, Counter[str]] = {}
+    for c in copies:
+        if c.path.startswith(top):
+            name = c.path[len(top) :].split("/")[0]
+            where.setdefault(c.import_id, Counter())[top + name] += 1
+    here = {i for i, n in where.items() if all(n[into] > n[other] for other in n if other != into) and n[into]}
+    # What another folder's copies say it was stays that folder's.
+    here -= {i for c in copies if c.import_id not in here | {import_id} for i in c.was}
+    while more := {i for c in copies if c.import_id in here | {import_id} for i in c.was} - here:
+        here |= more
+    return frozenset(here - {import_id})
 
 
 def plan_import(
@@ -576,10 +606,17 @@ def plan_import(
     plan.notes = len(notes)
     ours: dict[str, Copy] = {}
     for c in copies:
-        if c.import_id == import_id or (moved and c.path.startswith(plan.into + "/")):
+        if c.import_id == import_id:
+            ours.setdefault(c.source, c)
+    former = _former_ids(copies, plan.into, import_id)
+    was = former if moved else frozenset(i for c in copies if c.import_id == import_id for i in c.was)
+    for c in copies:
+        # A copy edited in Scout keeps the id it came with, also after --moved. An intact one doesn't, so without
+        # --moved one of another id was put there by the owner.
+        if c.import_id in former and (moved or not c.intact):
             ours.setdefault(c.source, c)
 
-    at, opened = _place(plan, notes, ours, vault_notes, open_names)
+    at, opened = _place(plan, notes, ours, [*vault_notes, *(c.path for c in copies)], vault_notes, open_names)
     pictures = _Attachments(plan, set(others))
     by_name = {n: rel for rel in sorted(notes, reverse=True) for n in notes[rel].names()[1:]}
     links = Folder([*notes, *others, *(r for rels in plan.left_out.values() for r in rels)], by_name)
@@ -590,7 +627,7 @@ def plan_import(
     same: list[str] = []
     for rel, note in sorted(notes.items()):
         path, held = at[rel], ours.get(rel)
-        data, done = _note_copy(note, path, opened[rel], import_id, links, landing)
+        data, done = _note_copy(note, path, opened[rel], import_id, was, links, landing)
         plan.missing_links += done.missing
         plan.protected += _protected_names(note, path, opened[rel])
         if held is None:
@@ -618,13 +655,13 @@ def plan_import(
     return plan
 
 
-def _place(plan: Plan, notes: Mapping[str, Note], ours: Mapping[str, Copy],
+def _place(plan: Plan, notes: Mapping[str, Note], ours: Mapping[str, Copy], taken: Sequence[str],
            vault_notes: Mapping[str, tuple[str, bool]], open_names: bool,
            ) -> tuple[dict[str, str], dict[str, frozenset[str]]]:  # fmt: skip
     """Each note's copy's path, and which of its names are open.
 
     Its path is where its copy is already, else a new one no other file has in any letter case. A name its copy has
-    already stays as it is there; one the note got since is settled now.
+    already stays as it is there; one the note got since is settled now. ``taken``: the path of every note there is.
     """
     before: dict[str, set[str]] = {}
     unsettled: dict[str, list[str]] = {}
@@ -645,7 +682,7 @@ def _place(plan: Plan, notes: Mapping[str, Note], ours: Mapping[str, Copy],
         if rel in at and note.stem not in before[rel]:
             now = now - {note.stem}  # its copy stays where it is, under that name
         opened[rel] = frozenset(now)
-    used = {fold(p) for p in (*at.values(), *(c.path for c in ours.values()), *vault_notes)}
+    used = {fold(p) for p in (*at.values(), *taken)}
     for rel in sorted(set(notes) - set(at)):
         path = _path(rel, plan.into, notes[rel].stem in opened[rel])
         if fold(path) in used:
