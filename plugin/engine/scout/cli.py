@@ -3007,13 +3007,28 @@ def kb_query(
 ) -> None:
     """The ontology query (parser.py query), with the reader filter and labels."""
     args = _kb_args("query", dict(locals()))
+    from datetime import date
+
     from scout.kb.read import cmd_query
 
+    option_error = None
     if visibility not in (None, "normal", "private"):
-        visibility_error = typer.BadParameter("use normal or private", param_hint="--visibility")
+        option_error = typer.BadParameter("use normal or private", param_hint="--visibility")
+    elif deadline_before is not None:
+        # fromisoformat also accepts week dates and compact dates, which do not sort as YYYY-MM-DD.
+        try:
+            canonical = date.fromisoformat(deadline_before).isoformat()
+        except ValueError:
+            canonical = None
+        if canonical != deadline_before:
+            option_error = typer.BadParameter(
+                "use a calendar date in YYYY-MM-DD format", param_hint="--deadline-before"
+            )
+
+    if option_error is not None:
 
         def refuse(_who: str, _vault: Path) -> object:
-            raise visibility_error
+            raise option_error
 
         _kb_run(args, reader, repo, as_json, refuse, kb_root, live=True)
     filters = {
