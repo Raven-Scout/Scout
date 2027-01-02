@@ -3041,6 +3041,67 @@ def kb_merge(
     )
 
 
+@kb_app.command("forget")
+def kb_forget(
+    person: str = typer.Argument(..., help="Their full name, or their note: its path, name or an alias."),
+    also: list[str] | None = typer.Option(
+        None, "--also", help="One more name, email or Slack id that is only theirs (repeatable)."
+    ),
+    remove: bool = typer.Option(False, "--remove", help="After you confirm, take the name out of the present files."),
+    confirm: str | None = typer.Option(None, "--confirm", help="With --remove: the code its preview printed."),
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """List every place that names a person: notes, tasks, logs, history and shared copies (the owner only).
+
+    Writes nothing. With --remove it shows each change and asks first. Then it deletes their note, takes their name out
+    of the other files, and saves that as one change. It never erases history: earlier versions keep the name, and so
+    do backups and copies until they sync. Exit 1 = refused or not confirmed, nothing was removed.
+    """
+    # The audit log keeps no trace of who was asked about, not even a hash of the name.
+    args = ["forget", f"remove={remove}"]
+
+    def body(who: str, root: Path) -> object:
+        from scout.kb import forget
+        from scout.kb.read import Output
+        from scout.kb.rename import Refused
+        from scout.repo_sync import RepoSyncError
+
+        def not_confirmed() -> RepoSyncError:
+            return RepoSyncError("not_confirmed", "Nothing was removed.")
+
+        try:
+            if confirm and not remove:
+                raise RepoSyncError("usage", "--confirm goes with --remove. Nothing was removed.")
+            code = confirm
+            if not code:
+                found = forget.report(root, person, also or (), reader=who)
+                if not remove:
+                    return Output(data=found.to_json(), lines=[*found.lines(), "", *forget.next_step(found)])
+                if found.removal is None:
+                    raise found.refused or not_confirmed()
+                if not found.removal.any:
+                    raise Refused("nothing_to_do", "Nothing here can be removed.")
+                lines = [*found.removal.preview(), "", "What stays:", *found.stays()]
+                if as_json or not _interactive():
+                    again = f"Nothing was removed. To remove exactly this, add: --confirm {found.removal.code}"
+                    return Output(data=found.to_json(), lines=[*lines, "", again], code=1)
+                print("\n".join(lines))
+                if not typer.confirm("Remove this?"):
+                    raise not_confirmed()
+                code = found.removal.code
+            done = forget.apply(root, person, also or (), confirm=code, reader=who)
+        except (Refused, RepoSyncError) as e:
+            print(e.message, file=sys.stderr)
+            paths = e.paths if isinstance(e, Refused) else []
+            error = {"error": e.code, "message": e.message, "paths": paths}
+            return Output(data={"schema_version": forget.SCHEMA_VERSION, "removed": False, **error}, code=1)
+        assert done.removal is not None
+        return Output(data=done.to_json(), lines=[*done.removal.summary(), "", *done.lines()])
+
+    _kb_run(args, None, repo, as_json, body, writes=True, live=True)
+
+
 def _kb_rename(
     args: list[str],
     plan: Callable[[Path, str], object],

@@ -142,6 +142,8 @@ During consolidation KB audits, **prioritize the stalest high-priority files** w
 
 **CRITICAL RULE: Never merge, split, or reassign people entries based on a single source.** People disambiguation is the highest-risk KB operation. If you think person A and person B might be the same person (or different people), ALWAYS put it in the review queue. A single source — even a seemingly authoritative one — is not enough to change people entries.
 
+**Never rename or merge notes yourself.** Preview with `scripts/scoutctl kb rename "<note>" "<new name>" --dry-run` or `kb merge "<note>" "<note to keep>" --dry-run`, then queue your evidence and the command without `--dry-run` for {{USER_NAME}} to run. If someone asks to be forgotten, delete nothing: queue `scripts/scoutctl kb forget "<name>"`.
+
 ### Changes {{USER_NAME}} Undid
 
 {{USER_NAME}} can take back what a run did to a note, and say why. **Don't make that change again until there is new evidence for it, and then ask first.** This wins over *Write directly to KB when* above, and over what a tracker or a second source said before the undo.
@@ -153,7 +155,6 @@ During consolidation KB audits, **prioritize the stalest high-priority files** w
 - **{{USER_NAME}}'s own later word settles it:** when they ask for the change or approve its queue entry, make it.
 - A reason with `reason_visibility: private` stays on owner-only surfaces (privacy phase), like a private note's text.
 
-**Never rename or merge notes yourself.** Preview with `scripts/scoutctl kb rename "<note>" "<new name>" --dry-run` or `kb merge "<note>" "<note to keep>" --dry-run`, then queue your evidence and the command without `--dry-run` for {{USER_NAME}} to run.
 
 ---
 phase: core
