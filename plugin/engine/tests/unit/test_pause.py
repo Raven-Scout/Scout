@@ -20,6 +20,7 @@ from scout.scripts import budget_check, heartbeat, schedule_tick
 
 TZ = ZoneInfo("America/New_York")
 NOW = datetime(2026, 5, 11, 8, 5, tzinfo=TZ)  # a Monday
+GONE = 2**31 - 1  # a run's pid that no system gives out: a small one is now and then a live process
 _SLOT = """  {key}:
     type: {type}
     runner: run-scout.sh
@@ -53,7 +54,7 @@ def _tick(now: datetime):
         patch.object(schedule_tick, "_network_ready", return_value=True),
         patch.object(schedule_tick.subprocess, "Popen") as popen,
     ):
-        popen.return_value.pid = 99
+        popen.return_value.pid = GONE
         return schedule_tick.run().payload, popen
 
 
