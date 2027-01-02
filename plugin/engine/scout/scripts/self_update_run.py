@@ -338,6 +338,9 @@ def _venv(att: _Attempt, root: Path) -> Path:
 def _vault_env(vault: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k != "SCOUT_VENV_DIR"}
     env["SCOUT_DATA_DIR"] = str(vault)
+    # This self-update reads `deferred` from bootstrap auto. Without this, the next release's engine answers a
+    # deferral with the busy-lock refusal below, which an engine from before this one also retries.
+    env["SCOUT_BOOTSTRAP_DEFERRAL_OK"] = "1"
     return env
 
 
@@ -370,6 +373,10 @@ def _vault_step(att: _Attempt, scoutctl: Path) -> list[str]:
     if result is None:
         # Its stderr is in the update log (Attempt.run). The detail reaches pushes, and stderr can quote a file.
         raise att.stop("failed", "vault", f"bootstrap auto exited {proc.returncode} without a result")
+    if result.get("action") == "deferred":
+        # The vault can't change yet (the next release's layout move waits for a pending sidecar, a queued run or
+        # an older plugin): a retry outside the failure cap, never "applied".
+        raise att.stop("deferred", "vault", f"vault change deferred: {result.get('error') or ''}")
     if result.get("action") == "refused":
         error = str(result.get("error") or result.get("reason") or "")
         if result.get("mutated") is False and _LOCK_BUSY_MARK in error:
