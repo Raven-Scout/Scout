@@ -92,7 +92,7 @@ def test_briefing_writes_context_to_the_note(tmp_path: Path) -> None:
     assert "a re-tag renames the note" in text.lower()
 
 
-@pytest.mark.parametrize("kind", ["SKILL", "DREAMING", "RESEARCH"])
+@pytest.mark.parametrize("kind", ["SKILL", "DREAMING", "RESEARCH", "RESPOND"])
 def test_every_brain_says_how_to_write_the_properties_the_graph_reads(kind: str, tmp_path: Path) -> None:
     """A participant with a role in the same item, or a plain name for someone who has a note, links nobody."""
     text = _assemble(_cfg(tmp_path / "Scout"), kind)
@@ -102,7 +102,9 @@ def test_every_brain_says_how_to_write_the_properties_the_graph_reads(kind: str,
         assert f"**`{prop}`**" in section
     assert '"[[people/<slug>|<Full Name>]]"' in section
     assert "nothing else in the item" in section
-    assert "scoutctl kb name-lookup" in section
+    assert 'scoutctl kb name-lookup "<Full Name>"` shows an `[exact]` match' in section
+    assert "Unsure who it is, or the `[exact]` match is someone else? Leave them out" in section
+    assert "and no `[fuzzy]` match is them? Create the entity file" in section
     assert "Leave out a property" in section
     assert "That index needs frontmatter too (`kind: index`)" in section
 
@@ -138,3 +140,24 @@ def test_notes_written_the_way_the_protocol_says_are_linked(tmp_path: Path) -> N
         (topic, "part_of", "knowledge-base/topics/fruit/fruit.md"),
     }
     assert (topic, "relates_to", source) in links
+
+
+@pytest.mark.parametrize("plain", ["Ben Example", "Alex", "Alex Example", "Lex Example"])
+def test_why_the_protocol_wants_an_exact_match_and_leaves_an_unsure_name_out(plain: str, tmp_path: Path) -> None:
+    """A surname alone is a fuzzy match, so "a match was found" isn't enough; a plain name that is on file links."""
+    kb = tmp_path / "knowledge-base"
+    source = "knowledge-base/sources/2026-03/2026-03-08-kickoff.md"
+    notes = {
+        "people/alex-example.md": "---\nname: Alex Example\ntype: person\naliases: [Alex, Lex Example]\n---\n",
+        "sources/2026-03/2026-03-08-kickoff.md": f"---\nkind: meeting\nparticipants:\n  - {plain}\n---\n",
+    }
+    for rel, text in notes.items():
+        (kb / rel).parent.mkdir(parents=True, exist_ok=True)
+        (kb / rel).write_text(text, encoding="utf-8")
+    graph = KnowledgeGraph(str(SCHEMA), str(kb), vault=tmp_path).load()
+
+    other, known = graph.name_lookup("Ben Example"), graph.name_lookup("Alex Example")
+    assert [(c["name"], c["match_strength"]) for c in other] == [("Alex Example", "fuzzy")]
+    assert [(c["name"], c["match_strength"]) for c in known] == [("Alex Example", "exact")]
+    attended = [(r["source"], r["target"]) for r in graph.note_relationships if r["type"] == "attended_by"]
+    assert attended == ([] if plain == "Ben Example" else [(source, "Alex Example")])
