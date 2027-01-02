@@ -2789,6 +2789,32 @@ def research_pull_findings(vault: Path, *, now: datetime | None = None) -> list[
     return found
 
 
+def auto_copy_findings(vault: Path, *, now: datetime | None = None) -> list[Finding]:
+    """Yellow at once when the automatic copy to Agnes stopped for something the owner has to settle, and when none
+    has gone through for a day (:mod:`scout.repo_autocopy`). Nothing for a vault that never turned it on."""
+    from scout import repo_autocopy as rac
+    from scout.repo_sync import RepoSyncError
+
+    if rac.load(vault)["enabled"] is not True:
+        return []
+    try:
+        copying = rac.status(vault, now=now)
+    except RepoSyncError:
+        return []  # the link state can't be read: the doctor's own check names it
+    if copying.state not in ("stopped", "quiet"):
+        return []
+    return [
+        Finding(
+            id=f"auto_copy.{copying.state}",
+            severity="yellow",
+            since=_parse_ts(copying.since),
+            summary=copying.line,
+            fix=copying.fix or "",
+            source="state",
+        )
+    ]
+
+
 def delegate_findings(
     vault: Path, *, now: datetime | None = None, env: Mapping[str, str] | None = None
 ) -> list[Finding]:
@@ -4018,6 +4044,7 @@ def evaluate(vault: Path, *, now: datetime | None = None, home: Path | None = No
     engine = engine_findings(home=home)
     config = config_findings(vault) + runtime_auth_findings(vault) + brain_drift_findings(vault=vault)
     delegates = delegate_findings(vault) + delegate_inbox_findings(vault) + research_pull_findings(vault)
+    delegates += auto_copy_findings(vault)
     edits = kb_edit_findings(rows, vault=vault, now=now)
     edits += unfinished_merge_findings(vault=vault, now=now) + damaged_git_findings(vault=vault)
     edits += trigger_findings(vault=vault)

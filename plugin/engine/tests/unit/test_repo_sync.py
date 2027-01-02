@@ -85,8 +85,9 @@ class FakeHost:
             raise rs.RepoSyncError("repository_lease_lost", "lost")
         return {"generation": self.generation, "expires_at": "2026-10-25T08:40:00Z", "held": True}
 
-    def lease_release(self, token: str) -> None:
+    def lease_release(self, token: str, *, synced: tuple[str, int] | None = None) -> None:
         self._lease_call("release")
+        self.__dict__.setdefault("synced", []).append(synced)
         if self.lease is None or self.lease["token"] != token:
             raise rs.RepoSyncError("repository_lease_lost", "lost")
         self.lease = None
