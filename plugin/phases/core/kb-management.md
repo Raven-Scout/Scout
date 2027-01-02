@@ -153,6 +153,8 @@ During consolidation KB audits, **prioritize the stalest high-priority files** w
 - **{{USER_NAME}}'s own later word settles it:** when they ask for the change or approve its queue entry, make it.
 - A reason with `reason_visibility: private` stays on owner-only surfaces (privacy phase), like a private note's text.
 
+**Never rename or merge notes yourself.** Preview with `scripts/scoutctl kb rename "<note>" "<new name>" --dry-run` or `kb merge "<note>" "<note to keep>" --dry-run`, then queue your evidence and the command without `--dry-run` for {{USER_NAME}} to run.
+
 ---
 phase: core
 name: kb-management

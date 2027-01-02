@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import typer
 from typer.core import TyperGroup
@@ -2988,6 +2988,116 @@ def kb_undone(
         return cmd_undone(vault, who, paths or [])
 
     _kb_run(args, reader, repo, as_json, body, live=True)
+
+
+@kb_app.command("rename")
+def kb_rename(
+    note: str = typer.Argument(..., help="The note: its path, its name or an alias."),
+    name: str = typer.Argument(..., help='Its new name, as people read it: "Sam Rivera".'),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would change; write nothing."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Rename without asking."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """Give a note a new name, and change every link to it (the owner only; a run may only preview).
+
+    Changes the file name, the note's name and heading, and the links in every note, in one save. The old name stays
+    as an alias. A link that may mean another note, and the old name in plain text, are listed and left alone.
+    `scoutctl kb undo <save>` takes it back.
+
+    Exit 1 = refused or not confirmed, nothing was written (unless it says otherwise).
+    """
+    from scout.kb import rename
+
+    args = _kb_args("rename", dict(locals()))
+    _kb_rename(
+        args, lambda root, who: rename.plan_rename(root, note, name, reader=who), dry_run, yes, reader, as_json, repo
+    )
+
+
+@kb_app.command("merge")
+def kb_merge(
+    note: str = typer.Argument(..., help="The note that goes: its path, its name or an alias."),
+    into: str = typer.Argument(..., help="The note that stays and takes in the other's text."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would change; write nothing."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Merge without asking."),
+    reader: str | None = _R,
+    as_json: bool = _J,
+    repo: Path | None = _REPO,
+) -> None:
+    """Make two notes about the same thing one, and change every link (the owner only; a run may only preview).
+
+    All text of both notes is kept, and the stricter privacy of the two. The names of the note that goes become
+    aliases of the one that stays. One save, which `scoutctl kb undo <save>` takes back.
+
+    Exit 1 = refused or not confirmed, nothing was written (unless it says otherwise).
+    """
+    from scout.kb import rename
+
+    args = _kb_args("merge", dict(locals()))
+    _kb_rename(
+        args, lambda root, who: rename.plan_merge(root, note, into, reader=who), dry_run, yes, reader, as_json, repo
+    )
+
+
+def _kb_rename(
+    args: list[str],
+    plan: Callable[[Path, str], object],
+    dry_run: bool,
+    yes: bool,
+    reader: str | None,
+    as_json: bool,
+    repo: Path | None,
+) -> None:
+    """``kb rename`` and ``kb merge``: preview, ask, apply."""
+
+    def body(who: str, root: Path) -> object:
+        import os
+
+        from scout.kb import rename
+        from scout.kb.read import Output
+        from scout.repo_sync import RepoSyncError, headless_gate
+
+        def show(change: rename.Change) -> list[str]:
+            out: list[str] = []
+            for f in change.files:
+                if f.diff:
+                    out.append(f"--- {f.old_path or f.path}\n+++ {f.path}\n{f.diff}")
+                    if f.diff_cut:
+                        out.append("(the rest of this note's changes isn't shown)")
+            return [*out, *change.lines()]
+
+        try:
+            if not dry_run:
+                headless_gate(os.environ, "Renaming or merging notes (a run may only preview it, with --dry-run)")
+                if who != "owner":
+                    raise RepoSyncError("not_the_owner", "refused: only the owner renames or merges notes")
+            change = plan(root, who)
+            assert isinstance(change, rename.Change)
+            labels: list[Mapping[str, Any]] = [label.to_json() for label in change.labels]
+            if dry_run:
+                return Output(data=change.to_json(), lines=[*show(change), "Nothing was written."], labels=labels)
+            if not yes:
+                if as_json or not _interactive():
+                    raise RepoSyncError(
+                        "not_confirmed", "Nothing was written. Preview it with --dry-run, then use --yes."
+                    )
+                print("\n".join(show(change)))
+                if not typer.confirm("Make this change?"):
+                    return Output(data=None, lines=["Nothing was written."], labels=labels, code=1)
+            shown = None if yes else change
+            change = rename.apply(root, lambda: cast("rename.Change", plan(root, who)), shown=shown)
+        except (rename.Refused, RepoSyncError) as e:
+            paths = e.paths if isinstance(e, rename.Refused) else []
+            print(e.message, file=sys.stderr)
+            error = {"error": e.code, "message": e.message, "paths": paths}
+            return Output(data={"schema_version": rename.SCHEMA_VERSION, **error}, code=1)
+        done = f"Done in {change.commit}. To take it back: scoutctl kb undo {change.commit}"
+        return Output(data=change.to_json(), lines=[*(change.lines() if yes else []), done], labels=labels)
+
+    # Owner's write, or a full reader's preview: a delegate is refused, never served its view.
+    _kb_run(args, reader, repo, as_json, body, writes=True, live=True)
 
 
 @kb_app.command("delta")

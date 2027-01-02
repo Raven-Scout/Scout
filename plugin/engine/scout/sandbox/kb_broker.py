@@ -102,7 +102,7 @@ class Verb:
     stdin: Callable[[Sequence[str]], bool] = _never
     file: bool = False
     refused: tuple[str, ...] = ()
-    pinned: tuple[tuple[str, str], ...] = ()
+    pinned: tuple[tuple[str, str | bool], ...] = ()
     timeout: float = TIMEOUT_S
     writes: bool = False
 
@@ -147,6 +147,8 @@ ALLOWED: dict[tuple[str, ...], Verb] = {
     ("lint",): Verb(pinned=(("lossless_rev", "HEAD"),), timeout=CHECK_TIMEOUT_S),
     ("check-outbound",): Verb(stdin=_file_on_stdin, file=True),
     ("edit",): Verb(stdin=_ops_on_stdin, writes=True),
+    ("rename",): Verb(pinned=(("yes", False),)),  # a run only ever previews these two (scout.kb.rename)
+    ("merge",): Verb(pinned=(("yes", False),)),
     ("git", "head"): Verb(),
     ("git", "status"): Verb(),
     ("git", "diff"): Verb(),

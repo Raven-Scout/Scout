@@ -11,9 +11,11 @@ command prints it for some notes. What a run does with it is prose (*Changes …
 goes to the review queue.
 
 **What still stands.** A change is no longer listed once it is back in the note, whoever put it there: the undo was
-itself undone (its trailer names the first undo), or the note holds every line the change added and none it removed.
-A note's own date fields (:data:`_STAMPS`) don't count, as every run changes them, and a change of nothing else is
-never listed. A change isn't listed either once its note is gone. A note renamed since is followed to its new path.
+itself undone (its trailer names the first undo), or the note holds every line the change added and none it removed. A
+note's own date fields (:data:`_STAMPS`) don't count, as every run changes them, and a change of nothing else is never
+listed. For a rename or a merge of notes (``scoutctl kb rename``, ``kb merge``) only the notes renamed or merged are
+listed: hundreds of others may have had nothing but a link changed. A change isn't listed either once its note is
+gone. A note renamed since is followed to its new path.
 
 **Who sees it.** Runs and the owner: any other reader gets nothing. A path the reader may not see is left out, and
 each row carries the note's label, the private one of the versions before the undo, after it and now. ``reason`` is
@@ -30,7 +32,18 @@ from typing import TYPE_CHECKING, Any
 
 from scout.changes import actions
 from scout.changes.actions import _git, _Side, name_status
-from scout.kb.undo import PUT_BACK, SCOPE, SUBJECT_PREFIX, TAKEN_BACK, TRAILER, FileUndo, _file, read_trailers
+from scout.kb.name_uses import without_links
+from scout.kb.undo import (
+    JOINT_TRAILER,
+    PUT_BACK,
+    SCOPE,
+    SUBJECT_PREFIX,
+    TAKEN_BACK,
+    TRAILER,
+    FileUndo,
+    _file,
+    read_trailers,
+)
 
 if TYPE_CHECKING:
     from scout.kb.delta import _Labeller
@@ -87,6 +100,7 @@ class _UndoCommit:
     kind: str
     of: tuple[str, ...]
     reason: str | None
+    joint: bool  # it took back a rename or a merge of notes, links in other notes included
 
 
 def _undo_commits(vault: Path) -> list[_UndoCommit]:
@@ -109,7 +123,8 @@ def _undo_commits(vault: Path) -> list[_UndoCommit]:
         found = read_trailers(fields[3])
         parents = fields[1].split()
         if found is not None and parents:
-            out.append(_UndoCommit(fields[0].strip(), parents[0], fields[2], found.kind, found.of, found.reason))
+            joint = f"\n{JOINT_TRAILER}: " in fields[3]
+            out.append(_UndoCommit(fields[0].strip(), parents[0], fields[2], found.kind, found.of, found.reason, joint))
     return out
 
 
@@ -157,6 +172,14 @@ def _says_something(change: _Change, with_it: bytes, without: bytes) -> bool:
     if _kind(change) != "edited" or actions._binary(with_it) or actions._binary(without):
         return True
     return _lines(with_it) != _lines(without)
+
+
+def _only_links(with_it: bytes, without: bytes) -> bool:
+    """Whether the change left the text as it was and only pointed links elsewhere."""
+    if any(map(actions._binary, (with_it, without))):
+        return False
+    old, new = (b.decode("utf-8", errors="replace").replace("\r\n", "\n") for b in (without, with_it))
+    return without_links(old) == without_links(new)
 
 
 def _is_back(now: bytes, with_it: bytes, without: bytes) -> bool:
@@ -217,6 +240,8 @@ def _standing(reading: _Reading, undo: _UndoCommit, change: _Change) -> tuple[st
     if with_it is None or without is None:
         raise Unreadable("a note's earlier version can't be read")
     if not _says_something(change, with_it, without):
+        return None
+    if undo.joint and kind == "edited" and _only_links(with_it, without):
         return None
     if kind == "added":
         here: str | None = change.left_at
