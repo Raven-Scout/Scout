@@ -1,0 +1,1 @@
+- **Reference pages for every `scoutctl` command** (#1133; `docs/reference/cli/`, `engine/scout/scripts/cli_reference.py`). Generated from the command tree: an index and one page per command group, with each command's help, arguments and options; hidden ones are left out. `python -m scout.scripts.cli_reference` rebuilds them, and a test fails when a committed page is out of date.
