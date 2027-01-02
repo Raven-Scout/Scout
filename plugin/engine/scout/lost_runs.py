@@ -434,6 +434,17 @@ def settle(vault: Path, *, now: datetime | None = None, notify: Callable[[Path],
     return done
 
 
+def set_aside(vault: Path, *, now: datetime | None = None) -> None:
+    """Take every run of ``vault`` that never ended as stopped by a person: the folder was just restored from a backup,
+    maybe on another computer, whose start says nothing about when the old one's runs ended."""
+    now = (now or datetime.now(UTC)).astimezone(UTC)
+    path = paths.state_dir(vault) / STATE_FILENAME
+    before = {s for s in _read_state(path).get("stopped") or [] if isinstance(s, str)}
+    runs = {r.run_id for r in unended(run_steps.read(vault), since=now - 2 * LOOKBACK)}
+    if runs or before:
+        _write_state(path, {"looked": _iso(now), "stopped": sorted(before | runs)})
+
+
 def _settle_one(vault: Path, lost: Lost) -> bool:
     log, head = _run_log(paths.logs_dir(vault), lost.run)
     row = _row(vault, lost, log=log, head=head)
@@ -577,6 +588,7 @@ __all__ = [
     "judge",
     "resume",
     "resume_target",
+    "set_aside",
     "settle",
     "unended",
 ]

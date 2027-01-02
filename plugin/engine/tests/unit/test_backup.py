@@ -908,3 +908,28 @@ def test_a_health_check_that_finds_something_fails_the_restore(
     monkeypatch.setattr(bootstrap, "upgrade", upgrade)
     result = runner.invoke(cli.app, ["backup", "restore", str(installed)])
     assert result.exit_code == 1 and "a made-up fault" in result.output
+
+
+def test_a_run_stopped_on_the_old_computer_is_not_taken_for_a_crash_on_the_new_one(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from scout import lost_runs
+    from scout.health import read_outcomes
+
+    now = datetime.now(UTC)
+    row = {"runner": "scout", "mode": "morning-briefing", "pid": 4_000_000, "run_id": "01LOSTRUNAAAAAAAAAAAAAAAAA"}
+    steps = [("run", "start", 60), ("session", "start", 50), ("run", "end", 40)]
+    (vault / ".scout-logs" / "run-events.jsonl").write_text(
+        "".join(
+            json.dumps(row | {"step": s, "event": e, "ts": f"{now - timedelta(minutes=m):%Y-%m-%dT%H:%M:%S.000Z}"})
+            + "\n"
+            for s, e, m in steps
+        )
+    )
+    monkeypatch.setattr(lost_runs, "boot_time", lambda: now - timedelta(minutes=5))  # the new computer, just started
+    new = tmp_path / "new" / "Scout"
+    backup.restore(_make(vault), new)
+    (new / ".scout-logs" / "run-outcomes.jsonl").write_text("")
+    assert lost_runs.settle(new, notify=lambda _v: None) == [] and read_outcomes(new) == []

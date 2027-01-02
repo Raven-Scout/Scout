@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Any
 
-from scout import paths, safe_write, vault_maintenance
+from scout import lost_runs, paths, safe_write, vault_maintenance
 from scout.errors import ScoutError
 from scout.plural import count
 
@@ -833,6 +833,7 @@ def restore(file: Path, target: Path, *, say: Callable[[str], None] = lambda _: 
             for rel, link in manifest["links"].items():  # last, so nothing above can be written through one
                 (new / rel).parent.mkdir(parents=True, exist_ok=True)
                 os.symlink(link, new / rel)
+            lost_runs.set_aside(new)  # else this computer's start would make a run stopped on the old one look cut off
             _refuse_taken(target)
             if target.is_dir():
                 for name in os.listdir(target):
