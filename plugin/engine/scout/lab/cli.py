@@ -211,7 +211,7 @@ def cli_lint(
     vault = _vault(ctx)
     root = paths.lab_dir(vault)
     targets: list[Path] = []
-    for given in files or [root]:
+    for given in files or ([root] if root.is_dir() else []):  # a new vault has no lab folder yet
         path = given if given.is_absolute() else vault / given
         targets += sorted(p for p in path.rglob("*.md")) if path.is_dir() else [path]
     blocking = False

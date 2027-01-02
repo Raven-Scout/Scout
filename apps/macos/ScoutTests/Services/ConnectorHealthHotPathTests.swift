@@ -114,9 +114,13 @@ struct ConnectorHealthHotPathTests {
         // suites saturate on a 3-core CI runner: app-ci on main already
         // needed 8.2 s of the old 10 s, and more main-actor suites push it
         // over (same starvation as Raven-Scout/Scout#311). A real loss still fails.
+        // So the clock alone doesn't end the wait: 30 s passed with hardly a main-actor turn (#1309). The refresh
+        // needs a few turns, and each poll is one, so a lost burst fails after 30 s and 200 polls.
         let deadline = Date().addingTimeInterval(30)
-        while service.refreshCount == before, Date() < deadline {
+        var polls = 0
+        while service.refreshCount == before, polls < 200 || Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
+            polls += 1
         }
         #expect(service.refreshCount > before, "the burst must still produce an update")
 

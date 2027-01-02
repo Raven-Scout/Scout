@@ -62,6 +62,8 @@ These are the commands the buttons run. Then go back to Scout.
 - **Clear it.** Mark an item done, snooze it, or add a comment if Scout got something wrong. It reads your comments and
   learns from them.
 - **Look something up.** **Knowledge Base** holds Scout's notes on people, projects and decisions, with their sources.
+- **Add a tool later.** Connect it at [claude.ai/settings/connectors](https://claude.ai/settings/connectors), then turn
+  it on in **Settings ▸ General**, under **Tools**. The next run reads it.
 - **Keep your Mac awake if you can.** Scout can't run while your Mac sleeps. It catches up on a missed morning briefing
   if the Mac wakes within about four hours.
 

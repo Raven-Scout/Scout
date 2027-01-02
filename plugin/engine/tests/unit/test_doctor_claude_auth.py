@@ -261,7 +261,7 @@ def test_health_rejected_login_without_a_token_keeps_the_login_fix(tmp_path: Pat
     _expired_ledger(v)
     auth = next(f for f in health.evaluate(v, now=NOW, home=tmp_path).findings if f.id == "auth.expired")
     assert "claude auth login" in auth.fix
-    assert "your Claude login expired" in auth.summary
+    assert "Claude Code isn't signed in" in auth.summary  # no run ever worked
 
 
 def test_health_defaults_to_the_real_home(tmp_path: Path, monkeypatch) -> None:

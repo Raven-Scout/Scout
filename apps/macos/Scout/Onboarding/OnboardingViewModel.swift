@@ -66,6 +66,13 @@ final class OnboardingViewModel: ObservableObject {
     /// Confirmation after "Run your first briefing now" started a session.
     @Published var briefingStatus: String?
 
+    /// No tool Scout reads is ticked. Telegram only carries Scout's messages to you.
+    var readsNoTool: Bool { enabledConnectors.subtracting(["telegram"]).isEmpty }
+
+    /// On Ready, whether starting the first briefing is the button to press, before "Open Scout": the app is
+    /// empty until one has run. Not when it couldn't run or would read nothing.
+    var briefingComesFirst: Bool { briefingStatus == nil && !briefingNeedsSignIn && !readsNoTool }
+
     enum FirstLookActivity { case idle, looking, asking }
     /// The tick that lets Scout read this Mac. Nothing is read without it.
     @Published private(set) var firstLookAllowed = FirstLook.readingTickedByDefault

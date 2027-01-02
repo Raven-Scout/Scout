@@ -141,6 +141,10 @@ struct SettingsView: View {
             }
         }
 
+        if !appState.engineGatesTabs {
+            section(label: "Tools") { ConnectorToolsSection(service: appState.connectorTools) }
+        }
+
         section(label: "Authorship") {
             SettingsCard {
                 SettingsField(

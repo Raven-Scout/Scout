@@ -44,6 +44,13 @@ NO_CRONTAB = (
 )
 
 
+CRON_STOPPED = (
+    "Cron is installed but doesn't seem to be running, so no scheduled run will start. Start it: "
+    "`sudo systemctl enable --now cron` (`crond` on Fedora, `cronie` on Arch), or `sudo service cron start` "
+    "where there is no systemd, as on some WSL setups."
+)
+
+
 def _run_crontab(arg: str) -> subprocess.CompletedProcess[bytes]:
     # Bytes, not text: the user's own lines go back exactly as they came, whatever their encoding.
     # LC_ALL=C: the "no crontab" message is matched in English.

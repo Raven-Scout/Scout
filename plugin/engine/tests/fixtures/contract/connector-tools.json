@@ -1,0 +1,99 @@
+{
+  "tools": {
+    "schema_version": 1,
+    "tools": [
+      {
+        "key": "calendar",
+        "on": true,
+        "status": "connected",
+        "inputs": {}
+      },
+      {
+        "key": "claude_sessions",
+        "on": false,
+        "status": "unknown",
+        "inputs": {}
+      },
+      {
+        "key": "drive",
+        "on": false,
+        "status": "unknown",
+        "inputs": {}
+      },
+      {
+        "key": "email",
+        "on": false,
+        "status": "connected",
+        "inputs": {}
+      },
+      {
+        "key": "fathom",
+        "on": false,
+        "status": "unknown",
+        "inputs": {}
+      },
+      {
+        "key": "github",
+        "on": false,
+        "status": "unavailable",
+        "inputs": {
+          "github_username": "",
+          "github_repos": ""
+        }
+      },
+      {
+        "key": "granola",
+        "on": false,
+        "status": "unknown",
+        "inputs": {}
+      },
+      {
+        "key": "linear",
+        "on": false,
+        "status": "not_connected",
+        "inputs": {}
+      },
+      {
+        "key": "slack",
+        "on": true,
+        "status": "needs_auth",
+        "inputs": {
+          "user_slack_id": "U0123456789"
+        }
+      },
+      {
+        "key": "telegram",
+        "on": false,
+        "status": "unknown",
+        "inputs": {}
+      }
+    ]
+  },
+  "applied": {
+    "status": "applied",
+    "key": "email",
+    "message": "Live from the next run on.",
+    "issues": [],
+    "updated": [
+      "SKILL.md"
+    ],
+    "sidecars": [],
+    "waiting": [],
+    "sections": []
+  },
+  "invalid": {
+    "status": "invalid",
+    "key": "nope",
+    "message": "",
+    "issues": [
+      {
+        "path": "connectors.nope",
+        "message": "not a connector Scout ships with (known: calendar, claude_sessions, drive, email, fathom, github, granola, linear, slack, telegram)"
+      }
+    ],
+    "updated": [],
+    "sidecars": [],
+    "waiting": [],
+    "sections": []
+  }
+}

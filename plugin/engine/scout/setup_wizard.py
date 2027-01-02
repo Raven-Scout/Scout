@@ -16,14 +16,19 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, TextIO
+from typing import TYPE_CHECKING, Any, Protocol, TextIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout.scripts.bootstrap_auto import TRY_FOLDER_REASON, AutoAction, Plan
 from scout.scripts.budget_check import DEFAULT_DAILY_BUDGET_USD
 from scout.scripts.connector_detect import Detection, DetectStatus
 from scout.scripts.engine_pointer import EnginePointer
+
+if TYPE_CHECKING:
+    from scout.schedule import Schedule
+    from scout.scripts.bootstrap import BootstrapConfig
 
 CANCELLED = "Setup cancelled; nothing was written."
 _DEFAULT_DAILY = f"${DEFAULT_DAILY_BUDGET_USD:g}"
@@ -187,6 +192,14 @@ class SetupDeps:
     first_briefing_slot: Callable[[], str | None]
     has_token: Callable[[], bool]  # a long-lived Claude token is stored for scheduled runs (#267)
     cron_missing: Callable[[], bool] = lambda: False  # Linux with no `crontab`: the schedule can't be installed
+    cron_stopped: Callable[[], bool] = lambda: False  # Linux with `crontab` but no cron service: nothing would start
+    signed_in: Callable[[], bool | None] = lambda: None  # Claude Code has a login; None: couldn't tell
+    sign_in: Callable[[], None] = lambda: None  # `claude auth login` on the user's terminal
+    next_briefing: Callable[[], str | None] = lambda: None  # when the schedule's next briefing starts, in words
+    enabled: Callable[[], set[str]] = set  # the connectors an existing vault reads
+    stored_inputs: Callable[[], dict[str, str]] = dict  # what its connectors asked for before, by input name
+    # (turn on, turn off, inputs) for an existing vault; the outcome as `connectors enable` prints it
+    change_connectors: Callable[[set[str], set[str], dict[str, str]], dict[str, Any]] = lambda on, off, inputs: {}
 
 
 def invoke_scoutctl(args: list[str]) -> int:
@@ -219,6 +232,18 @@ def _git_identity() -> tuple[str, str]:
 
 def _cron_missing() -> bool:
     return sys.platform.startswith("linux") and shutil.which("crontab") is None
+
+
+def _cron_stopped() -> bool:
+    from scout.linux_host import cron_running
+
+    return sys.platform.startswith("linux") and cron_running() is False
+
+
+def _sign_in(claude_bin: str) -> None:
+    """`claude auth login` on /dev/tty: under `curl | bash` this process's stdin is the script, not the user."""
+    with open("/dev/tty", "rb") as keys, open("/dev/tty", "wb") as screen:
+        subprocess.run([claude_bin, "auth", "login"], stdin=keys, stdout=screen, stderr=screen, check=False)
 
 
 def default_deps(claude_bin: str = "") -> SetupDeps:
@@ -264,17 +289,48 @@ def default_deps(claude_bin: str = "") -> SetupDeps:
             vault(), dict(definition), plugin_root=plugin_root, plugin_version=__version__, inputs=inputs
         ).to_json()
 
-    def first_briefing_slot() -> str | None:
+    def schedule() -> Schedule:
         from scout.schedule import load_default_schedule, load_schedule
 
         path = vault() / ".scout-state" / "schedule.yaml"
-        sched = load_schedule(path) if path.exists() else load_default_schedule()
+        return load_schedule(path) if path.exists() else load_default_schedule()
+
+    def first_briefing_slot() -> str | None:
+        sched = schedule()
         return next((k for k in sorted(sched.keys()) if sched[k].type.value == "briefing"), None)
 
     def has_token() -> bool:
         from scout import claude_auth
 
         return claude_auth.status().mode == "token"
+
+    def signed_in() -> bool | None:
+        from scout.claude_login import read_login_state
+
+        state = read_login_state(claude)
+        return state.logged_in if state.known else None
+
+    def next_briefing() -> str | None:
+        from scout.schedule import next_fire_per_slot
+
+        sched = schedule()
+        fires = next_fire_per_slot(sched, now=datetime.now(UTC), window_hours=8 * 24)
+        return next(
+            (f"{when:%A} at {when:%H:%M}" for key, when in fires if sched[key].type.value == "briefing"),
+            None,
+        )
+
+    def config() -> BootstrapConfig:
+        from scout.scripts.bootstrap import config_from_vault
+
+        return config_from_vault(vault(), plugin_root=plugin_root, plugin_version=__version__)
+
+    def change_connectors(on: set[str], off: set[str], inputs: dict[str, str]) -> dict[str, Any]:
+        from scout.scripts.shipped_connector_ops import change
+
+        return change(
+            vault(), on=on, off=off, inputs=inputs, plugin_root=plugin_root, plugin_version=__version__
+        ).to_json()
 
     return SetupDeps(
         plan=detect,
@@ -289,6 +345,13 @@ def default_deps(claude_bin: str = "") -> SetupDeps:
         first_briefing_slot=first_briefing_slot,
         has_token=has_token,
         cron_missing=_cron_missing,
+        cron_stopped=_cron_stopped,
+        signed_in=signed_in,
+        sign_in=lambda: _sign_in(claude),
+        next_briefing=next_briefing,
+        enabled=lambda: set(config().enabled_connectors),
+        stored_inputs=lambda: {k: str(v or "") for k, v in config().connector_inputs.items()},
+        change_connectors=change_connectors,
     )
 
 
@@ -352,6 +415,10 @@ def _ask_required(p: Prompter, question: str, default: str, check: Callable[[str
         p.say(why)
 
 
+def _email_ok(text: str) -> bool:
+    return bool(re.fullmatch(r"[^@\s]+@[^@\s]+", text))
+
+
 def _valid_zone(zone: str) -> bool:
     try:
         ZoneInfo(zone)
@@ -408,10 +475,94 @@ def _split(text: str) -> set[str]:
     return {part.strip() for part in text.split(",") if part.strip()}
 
 
-_CONNECTOR_HINTS = {
-    DetectStatus.NEEDS_AUTH: " (sign in through /mcp in Claude Code)",
-    DetectStatus.NOT_CONNECTED: " (not connected in Claude yet)",
+# connector key → (the name people know it by, how to connect it when it isn't a claude.ai connector)
+_TOOLS = {
+    "slack": ("Slack", ""),
+    "calendar": ("Google Calendar", ""),
+    "email": ("Gmail", ""),
+    "linear": ("Linear", ""),
+    "drive": ("Google Drive", ""),
+    "granola": ("Granola", ""),
+    "fathom": ("Fathom", "add its MCP server to Claude Code"),
+    "github": ("GitHub", "install GitHub's `gh` command, then run `gh auth login`"),
+    "claude_sessions": ("Your Claude Code sessions on this computer", "none here yet"),
+    "telegram": ("Telegram, to message you", "needs a bot first; see Scout's README"),
 }
+_ONLY_SENDS = {"telegram"}  # Scout writes to it; it has nothing to read
+_CONNECT_HERE = "https://claude.ai/settings/connectors"
+_PICK = "Type a number to turn a tool on or off, r to look again, or press enter to continue"
+NO_TOOLS = "With no tool on, Scout has nothing to read, and its briefings will be close to empty."
+
+
+def _tool_name(key: str) -> str:
+    return _TOOLS.get(key, (key, ""))[0]
+
+
+def _tool_hint(key: str, status: DetectStatus, on: bool) -> str:
+    if status is DetectStatus.CONNECTED:
+        return "" if on else " (connected, not on)"
+    if status is DetectStatus.UNKNOWN:
+        return " (couldn't check)"
+    if status is DetectStatus.NEEDS_AUTH:
+        return f" (sign in again at {_CONNECT_HERE}, or through /mcp in Claude Code)"
+    return f" (not connected: {_TOOLS.get(key, ('', ''))[1] or 'connect it to Claude'})"
+
+
+def _pick_connectors(p: Prompter, deps: SetupDeps, dets: dict[str, Detection], on: set[str]) -> set[str]:
+    """Show every tool and let the owner turn them on and off. ``r`` checks again, for a tool connected meanwhile."""
+    on = set(on)
+    while True:
+        names = sorted(dets)
+        p.say("Tools Scout can read (✓ is on):")
+        for i, k in enumerate(names, 1):
+            p.say(f"  {i} [{'✓' if k in on else ' '}] {_tool_name(k)}{_tool_hint(k, dets[k].status, k in on)}")
+        p.say(f"Missing one? Connect it at {_CONNECT_HERE}, then type r.")
+        raw = p.ask(_PICK)
+        if not raw:
+            # The question is worth asking only where there was something to turn on.
+            if on - _ONLY_SENDS or not names:
+                return on
+            p.say(NO_TOOLS)
+            if p.confirm("Continue without any?", True):
+                return on
+            continue
+        if raw.strip().lower() == "r":
+            before = {k for k, d in dets.items() if d.status is DetectStatus.CONNECTED}
+            dets = deps.detect_connectors()
+            on |= {k for k, d in dets.items() if d.status is DetectStatus.CONNECTED} - before
+            continue
+        for part in raw.replace(",", " ").split():
+            if part.isdigit() and 1 <= int(part) <= len(names):
+                on ^= {names[int(part) - 1]}
+
+
+_NEEDS = {"slack": ["user_slack_id"], "github": ["github_username", "github_repos"]}
+_SLACK_ID = re.compile(r"[UW][A-Z0-9]+")
+
+
+def _ask_input(p: Prompter, name: str) -> str:
+    """One value a tool needs. Blank is allowed, and said out loud: Slack and GitHub find little without it."""
+    while True:
+        value = p.ask(_INPUTS[name][1]).strip()
+        if name == "user_slack_id" and value and not _SLACK_ID.fullmatch(value):
+            p.say("That isn't a member ID: it starts with U or W and has only capitals and digits, like U01AB2CD3EF.")
+            continue
+        if not value and name != "github_repos":
+            tool = "slack" if name == "user_slack_id" else "github"
+            p.say(
+                f"  Without it Scout can't tell which {_tool_name(tool)} items are yours. Add it later with: "
+                f"scoutctl connectors enable {tool} --input {name}=…"
+            )
+        return value
+
+
+def _ask_inputs(p: Prompter, connectors: set[str], given: dict[str, str]) -> dict[str, str]:
+    values = dict(given)
+    for connector in sorted(connectors):
+        for name in _NEEDS.get(connector, []):
+            if not values.get(name):
+                values[name] = _ask_input(p, name)
+    return values
 
 
 def _ask_connectors(p: Prompter, opts: SetupOptions, deps: SetupDeps, a: Answers) -> None:
@@ -421,29 +572,16 @@ def _ask_connectors(p: Prompter, opts: SetupOptions, deps: SetupDeps, a: Answers
         dets = deps.detect_connectors()
         a.connectors = {k for k, d in dets.items() if d.status is DetectStatus.CONNECTED}
         if not opts.yes:
-            names = sorted(dets)
-            while True:
-                p.say("Connected tools:")
-                for i, k in enumerate(names, 1):
-                    mark = "✓" if k in a.connectors else ("?" if dets[k].status is DetectStatus.UNKNOWN else "✗")
-                    hint = _CONNECTOR_HINTS.get(dets[k].status, "")
-                    p.say(f"  {i} [{mark}] {k}{hint}")
-                raw = p.ask("Toggle by number, or press enter to continue")
-                if not raw:
-                    break
-                for part in raw.replace(",", " ").split():
-                    if part.isdigit() and 1 <= int(part) <= len(names):
-                        a.connectors ^= {names[int(part) - 1]}
-    given = {"user_slack_id": opts.slack_id, "github_username": opts.github_username, "github_repos": opts.github_repos}
-    needs = {
-        "slack": ["user_slack_id"],
-        "github": ["github_username", "github_repos"],
+            a.connectors = _pick_connectors(p, deps, dets, a.connectors)
+        elif not a.connectors - _ONLY_SENDS:
+            p.say(f"{NO_TOOLS} Connect some at {_CONNECT_HERE}, then run `scoutctl connectors setup`.")
+    values = {
+        "user_slack_id": opts.slack_id,
+        "github_username": opts.github_username,
+        "github_repos": opts.github_repos,
     }
-    values = dict(given)
-    for connector in sorted(a.connectors):
-        for name in needs.get(connector, []):
-            if not values[name] and not opts.yes:
-                values[name] = p.ask(_INPUTS[name][1])
+    if not opts.yes:
+        values = _ask_inputs(p, a.connectors, values)
     a.slack_id, a.github_username, a.github_repos = (
         values["user_slack_id"],
         values["github_username"],
@@ -451,8 +589,35 @@ def _ask_connectors(p: Prompter, opts: SetupOptions, deps: SetupDeps, a: Answers
     )
 
 
+SIGNED_OUT = "Claude Code isn't signed in on this computer, and Scout's runs use its login."
+
+
+def _offer_sign_in(p: Prompter, opts: SetupOptions, deps: SetupDeps) -> None:
+    """Before the questions: signed out, no tool shows as connected and every run fails at once."""
+    if opts.yes or deps.has_token() or deps.signed_in() is not False:
+        return
+    p.say(SIGNED_OUT)
+    try:
+        if not p.confirm("Sign in now? It opens your browser", True):
+            return
+    except NoTerminal:  # every other answer came as a flag; the end of setup says it again
+        return
+    try:
+        deps.sign_in()
+    except (OSError, KeyboardInterrupt):  # Ctrl-C reaches the sign-in too: it ends that, not setup
+        pass
+    p.say("Signed in." if deps.signed_in() else "Still not signed in. You can finish setup and sign in after it.")
+
+
+LIMITS_NOTE = (
+    "Two limits keep Scout from using too much of your Claude plan. The dollar amounts are its own estimate, not a "
+    "bill. Press enter to keep the usual ones."
+)
+
+
 def _gather(opts: SetupOptions, p: Prompter, deps: SetupDeps, managed_by: str) -> Answers | None:
     a = Answers()
+    _offer_sign_in(p, opts, deps)
     git_name, git_email = deps.git_identity()
     if opts.yes:
         a.instance_name = opts.instance_name or "Scout"
@@ -464,7 +629,7 @@ def _gather(opts: SetupOptions, p: Prompter, deps: SetupDeps, managed_by: str) -
         a.instance_name = opts.instance_name or p.ask("Name this Scout instance", "Scout")
         a.name = opts.name or _ask_required(p, "Your name", git_name, bool, "Scout needs a name for commits.")
         a.email = opts.email or _ask_required(
-            p, "Your email", git_email, lambda v: "@" in v, "That doesn't look like an email address."
+            p, "Your email", git_email, _email_ok, "That doesn't look like an email address."
         )
     a.timezone = _ask_timezone(p, opts, deps)
     _ask_connectors(p, opts, deps, a)
@@ -475,6 +640,8 @@ def _gather(opts: SetupOptions, p: Prompter, deps: SetupDeps, managed_by: str) -
             p.say(f"You also have {', '.join(names)} connected — run `scoutctl connectors setup` to add them.")
     else:
         a.drafts = offer_uncovered(p, deps)
+    if not opts.yes and not (opts.max_budget and opts.daily_budget):
+        p.say(LIMITS_NOTE)
     a.max_budget = opts.max_budget or (
         "5.00"
         if opts.yes
@@ -601,17 +768,46 @@ def apply_drafts(drafts: list[KeptDraft], p: Prompter, deps: SetupDeps) -> int:
 
 
 def run_connectors_setup(vault: Path, p: Prompter, deps: SetupDeps) -> int:
-    """`scoutctl connectors setup`: the "Also connected" step on its own, for an existing vault."""
+    """`scoutctl connectors setup`: turn Scout's own connectors on or off, then offer the "Also connected" tools."""
     if not (vault / "scout-config.yaml").exists():
         p.say(f"No Scout vault at {vault}. Set Scout up first: run `scoutctl setup`.")
         return 2
     try:
+        before = deps.enabled()
+        dets = {k: d for k, d in deps.detect_connectors().items() if k in _TOOLS}
+        chosen = _pick_connectors(p, deps, dets, before & set(dets))
+        on, off = chosen - before, (before & set(dets)) - chosen
+        inputs = _ask_inputs(p, on, deps.stored_inputs()) if on else {}
+    except (EOFError, KeyboardInterrupt):
+        p.say("Nothing was changed.")
+        return 1
+    code = _change_connectors(p, deps, on, off, inputs) if on or off else 0
+    try:
         kept = offer_uncovered(p, deps)
     except (EOFError, KeyboardInterrupt):
-        p.say(CANCELLED)
+        p.say("No other tool was added." if on or off else CANCELLED)
         return 1
     apply_drafts(kept, p, deps)
-    return 0
+    if not (on or off or kept):
+        p.say("Nothing changed.")
+    return code
+
+
+def _change_connectors(p: Prompter, deps: SetupDeps, on: set[str], off: set[str], inputs: dict[str, str]) -> int:
+    asked = {name for key in on for name in _NEEDS.get(key, [])}
+    out = deps.change_connectors(on, off, {k: v for k, v in inputs.items() if v and k in asked})
+    if out.get("status") in ("applied", "unchanged", "deferred", "conflict"):
+        for verb, keys in (("On", on), ("Off", off)):
+            if keys:
+                p.say(f"{verb}: {', '.join(_tool_name(k) for k in sorted(keys))}.")
+        p.say(str(out.get("message") or ""))
+        return 0
+    if out.get("status") == "busy":
+        p.say("A Scout session is running, so nothing was changed. Run this again when it finishes.")
+        return 4
+    issues = "; ".join(i["message"] for i in out.get("issues", []))
+    p.say(f"Nothing was changed: {issues or out.get('message') or out.get('status')}")
+    return 1
 
 
 def _in_plugin_cache(ptr: EnginePointer) -> bool:
@@ -676,36 +872,47 @@ def _set_daily_budget(answers: Answers, p: Prompter, deps: SetupDeps) -> None:
     p.say(f"Budget: ${answers.max_budget} per session, {daily}.")
 
 
-TOKEN_QUESTION = "Scheduled runs use your Claude login, which expires. Create a long-lived token for unattended runs?"
-TOKEN_LATER = (
-    "Scheduled runs use your Claude login, which expires. To keep them running unattended: scoutctl auth setup-token"
+LOGIN_NOTE = (
+    "Scheduled runs use your Claude login. When it runs out, `scoutctl health` says so; sign in again with: "
+    "claude auth login"
 )
 
 
-def offer_token(opts: SetupOptions, p: Prompter, deps: SetupDeps) -> None:
-    """Offer `scoutctl auth setup-token` on a fresh install (#267, run-health spec §6).
-
-    Interactive only and default no; --yes prints how to do it later. Never fails setup.
-    """
-    if deps.has_token():
+def _first_briefing(opts: SetupOptions, p: Prompter, deps: SetupDeps, *, reads_something: bool) -> None:
+    """The end of setup: start the first briefing or say when it comes, and where to look for it."""
+    ready = deps.has_token() or deps.signed_in() is not False
+    first = opts.first_run
+    if first is None:
+        first = False
+        if ready and not opts.yes:
+            try:
+                first = p.confirm("Run your first briefing now?", reads_something)
+            except (NoTerminal, EOFError, KeyboardInterrupt):
+                # Something was already written (bootstrap ran above): not a cancel, just "no" to one optional,
+                # final question. No terminal (every answer came as a flag) reads the same way.
+                first = False
+    slot = deps.first_briefing_slot()
+    if not ready:
+        p.say(f"{SIGNED_OUT} Until you run `claude auth login`, no briefing can run.")
+    if first and slot:
+        if deps.invoke(["schedule", "fire-now", slot]) == 0:
+            p.say(
+                "Your first briefing is running in the background, and you can close this window. It takes a while: "
+                "Scout reads your tools first."
+            )
+            p.say(f"  Your list will be in {opts.vault / 'action-items'}, one file for each day.")
+            p.say("  To see how the run went: scoutctl runs")
         return
-    if opts.yes:
-        p.say(TOKEN_LATER)
-        return
-    try:
-        wanted = p.confirm(TOKEN_QUESTION, False)
-    except (NoTerminal, EOFError, KeyboardInterrupt):
-        wanted = False  # setup already wrote the vault: a "no" to one optional question, not a cancel
-    if not wanted:
-        p.say("Later, if you want one: scoutctl auth setup-token")
-        return
-    argv = ["auth", "setup-token"]
-    if opts.claude_bin:
-        argv += ["--claude-bin", opts.claude_bin]
-    if deps.invoke(argv) != 0:
-        p.say(
-            "No token stored; scheduled runs keep using your Claude login. Try again later: scoutctl auth setup-token"
-        )
+    if first:
+        p.say("No briefing slot in your schedule; the first scheduled run will be the first briefing.")
+    elif opts.no_jobs:
+        p.say("No scheduled jobs were installed (--no-jobs); runs start only when you fire them.")
+    else:
+        when = deps.next_briefing()
+        p.say(f"Your first briefing is scheduled for {when}." if when else "No briefing is in your schedule.")
+        p.say(f"  Your list will be in {opts.vault / 'action-items'}, one file for each day.")
+    if slot:
+        p.say(f"  To run it sooner: scoutctl schedule fire-now {slot}")
 
 
 def run_setup(opts: SetupOptions, prompter: Prompter, deps: SetupDeps) -> int:
@@ -730,7 +937,10 @@ def run_setup(opts: SetupOptions, prompter: Prompter, deps: SetupDeps) -> int:
             upgrade_argv += ["--claude-bin", opts.claude_bin]
         if opts.no_jobs:
             upgrade_argv.append("--no-jobs")
-        return deps.invoke([*upgrade_argv, *_auto_update_flag(opts.auto_update)])
+        code = deps.invoke([*upgrade_argv, *_auto_update_flag(opts.auto_update)])
+        if code in (0, 1):
+            p.say("To change which tools Scout reads: scoutctl connectors setup")
+        return code
     if not opts.no_jobs and deps.cron_missing():
         # Before the questions: the jobs stage would fail with the vault half made and the answers lost.
         from scout.scripts.install_cron import NO_CRONTAB
@@ -763,27 +973,11 @@ def run_setup(opts: SetupOptions, prompter: Prompter, deps: SetupDeps) -> int:
         return code
     _set_daily_budget(answers, p, deps)
     apply_drafts(answers.drafts, p, deps)
-    offer_token(opts, p, deps)
-    first = opts.first_run
-    if first is None:
-        if opts.yes:
-            first = False
-        else:
-            try:
-                first = p.confirm("Run your first briefing now?", False)
-            except (NoTerminal, EOFError, KeyboardInterrupt):
-                # Something was already written (bootstrap ran above) — this
-                # isn't a cancel, just "no" to one optional, final question.
-                # No terminal (every answer came as a flag) reads the same way.
-                first = False
-    if first:
-        slot = deps.first_briefing_slot()
-        if slot:
-            deps.invoke(["schedule", "fire-now", slot])
-        else:
-            p.say("No briefing slot in your schedule; the first scheduled run will be the first briefing.")
-    elif opts.no_jobs:
-        p.say("No scheduled jobs were installed (--no-jobs); runs start only when you fire them.")
-    else:
-        p.say("Your first scheduled run fires at the next slot in .scout-state/schedule.yaml.")
+    if not deps.has_token():
+        p.say(LOGIN_NOTE)
+    if not opts.no_jobs and deps.cron_stopped():
+        from scout.scripts.install_cron import CRON_STOPPED
+
+        p.say(CRON_STOPPED)
+    _first_briefing(opts, p, deps, reads_something=bool(answers.connectors - _ONLY_SENDS or answers.drafts))
     return code

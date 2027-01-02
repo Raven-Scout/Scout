@@ -340,3 +340,6 @@ def test_an_unclosed_block_with_an_edited_line_keeps_it(fake, tmp_path):
     fake.content = "\n".join([cron_mod.BLOCK_OPEN, "SHELL=/bin/bash", mine]) + AFTER
     cron_mod.uninstall_cron(home=tmp_path, backup_dir=tmp_path)
     assert fake.content == mine + AFTER
+
+
+# --- is a cron service running? ---

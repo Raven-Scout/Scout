@@ -141,7 +141,8 @@ def _print_handoff(out: TextIO, *, from_installer: bool) -> None:
         return
     print("Connect them and Scout keeps this current on a schedule:", file=out)
     print(f"  {INSTALLER}", file=out)
-    print("  (already installed? run: scoutctl setup)", file=out)
+    print("  (installed but not set up? run: scoutctl setup)", file=out)
+    print("  (already set up? run: scoutctl connectors setup)", file=out)
 
 
 def _json_doc(
@@ -268,7 +269,7 @@ def _said_yes(sent: list[dict[str, str]], out: TextIO) -> bool:
         print("\nThere's no terminal to ask on, so nothing goes to Claude.", file=out)
         return False
     snippets = _count(len(sent), "snippet")
-    print(f"\nClaude can turn these {snippets} into a first briefing. All it would get from this Mac:", file=out)
+    print(f"\nClaude can turn these {snippets} into a first briefing. All it would get from this computer:", file=out)
     for p in sent:
         print(f"  {p['id']:<4} {p['project']} · {p['kind']} · {p['age']} · {p['text']}", file=out)
     out.flush()
@@ -343,7 +344,7 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
         deadline=time.monotonic() + DEADLINE_S,
     )
     if text:
-        print("Scout is reading what's already on this Mac: no connectors, nothing leaves it yet.\n", file=out)
+        print("Scout is reading what's already on this computer: no connectors, nothing leaves it yet.\n", file=out)
     mined = saved.mined() if saved else mine(ctx)
     seen_at = saved.now if saved else now  # ages count from when the items were read, so the prompt stays the same
     items = mined.items

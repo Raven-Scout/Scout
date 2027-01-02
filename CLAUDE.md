@@ -102,6 +102,7 @@ first.** The two have different languages, test runners, and release flows.
     |---|---|---|---|
     | `doctor-run-health.json` | the doctor's `run_health` | `test_doctor_run_health_contract.py` | `DoctorReportTests`, `HealthVerdictTests` |
     | `connector-alerts.json` | `.scout-logs/connector-alerts.json` (`render_alerts_state` in `connector_health_report.py`) | `test_connector_alerts_contract.py` | `ConnectorAlert.parseFile` (`ConnectorAlertContractTests`) |
+    | `connector-tools.json` | `scoutctl connectors tools --json` (`scout/scripts/shipped_connector_ops.py`) | `test_connector_tools_contract.py` | Settings ▸ General ▸ Tools, `ConnectorTools` (`ConnectorToolsTests`) |
     | `usage-summary.json` | `scoutctl budget usage --json` (`scout/scripts/usage_summary.py`) | `test_usage_summary.py` | `ScoutUsageService` (`ScoutUsageServiceTests`) |
     | `protection-status.json` | `scoutctl protection status --json` | `test_run_protection_contract.py` | Run protection card (`RunProtectionTests`) |
     | `run-ledger.json` | `scoutctl runs --json` (`scout/run_ledger.py`) | `test_run_ledger_contract.py` | Health panel, `RunLedger.parse` (`RunLedgerContractTests`) |

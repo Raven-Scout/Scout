@@ -117,7 +117,7 @@ def test_daily_file_parses_and_has_refs(tmp_path: Path) -> None:
     assert "~~" not in text and "](" not in text and "`" not in text
     notes = [i for i in parsed if "Run notes" in i.section]
     assert len(notes) == 1
-    assert "(first look) — 5 items from your Mac" in notes[0].raw_line
+    assert "(first look) — 5 items from your computer" in notes[0].raw_line
     assert "2026-12-19 00:30 CET" in notes[0].raw_line
     assert "Connectors: none yet — run scoutctl setup to connect calendar, email, Slack and tickets." in text
 

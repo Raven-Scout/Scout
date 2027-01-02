@@ -120,6 +120,8 @@ final class AppState: ObservableObject {
     /// Settings ▸ Agent copies (#550): `scoutctl delegate status --json`, and the CLI's own
     /// Preview and Sync now for a delegate mirror. Nothing else about delegates runs from the app.
     let delegateStatus: DelegateStatusService
+    /// Settings ▸ General ▸ Tools: which tools runs read.
+    let connectorTools: ConnectorToolsService
     /// The Claude login and the fallback sign-in for scheduled runs (#894): `scoutctl auth … --json`, nothing else.
     let claudeSignIn: ClaudeSignInService
     let inboxReview: InboxReviewService
@@ -249,6 +251,11 @@ final class AppState: ObservableObject {
                 layout: configuration.engineLayout, fallback: scoutctlResolved.executable, health: engineHealth)
         )
         let runProtection = RunProtectionService(
+            runner: gatedRunner,
+            environment: ["SCOUT_DATA_DIR": scoutDir.path],
+            scoutctl: gatedEngine
+        )
+        let connectorTools = ConnectorToolsService(
             runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
             scoutctl: gatedEngine
@@ -454,6 +461,7 @@ final class AppState: ObservableObject {
         self.engineHealth = engineHealth
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
+        self.connectorTools = connectorTools
         self.claudeSignIn = claudeSignIn
         // Settings ▸ Agent copies ▸ Review (#550 V4b3), Settings ▸ Research from agents and the Changes tab:
         // `gatedEngine` and `gatedRunner`, above.

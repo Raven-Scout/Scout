@@ -254,7 +254,7 @@ def render_daily(
         f"## {RUN_NOTES}",
         "",
         f"- **{now_local.strftime('%Y-%m-%d %H:%M')} {tz_label}** (first look) — "
-        f"{len(items_by_id)} items from your Mac. "
+        f"{len(items_by_id)} items from your computer. "
         + (
             "No connector was read; Scout's runs read the ones you picked in setup."
             if setup_next

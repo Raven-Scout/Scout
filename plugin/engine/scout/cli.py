@@ -5187,7 +5187,7 @@ def _register_connectors() -> None:
     def cli_connectors_setup(
         claude_bin: str = typer.Option("", "--claude-bin", help="Claude Code binary. Default: auto-detect."),
     ) -> None:
-        """Offer every connected tool Scout doesn't read yet, draft it, and add the ones you keep."""
+        """Turn the tools Scout reads on or off, and add any other connected tool."""
         from scout import paths as _paths
         from scout.setup_wizard import TtyPrompter, default_deps, run_connectors_setup
 
@@ -5196,6 +5196,87 @@ def _register_connectors() -> None:
             typer.echo("error: needs a terminal. In Claude Code, run /scout-connect instead.", err=True)
             raise typer.Exit(code=2)
         raise typer.Exit(code=run_connectors_setup(_paths.data_dir(), prompter, default_deps(claude_bin)))
+
+    @connectors_app.command("tools")
+    def cli_connectors_tools(
+        json_out: bool = typer.Option(False, "--json", help="Emit JSON (consumed by Scout.app's Settings)."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="Claude Code binary. Default: auto-detect."),
+    ) -> None:
+        """The tools Scout ships a connector for: which are on, and which answer right now (no LLM)."""
+        import json as _json
+
+        from scout import __version__
+        from scout import paths as _paths
+        from scout.scripts import connector_detect
+        from scout.scripts.bootstrap import resolve_claude_bin
+        from scout.scripts.connector_probes import _default_plugin_root, resolve_registry
+        from scout.scripts.shipped_connector_ops import tools
+
+        vault = _paths.data_dir()
+        if not (vault / "scout-config.yaml").exists():
+            typer.echo(f"error: no Scout vault at {vault}. Set Scout up first: run `scoutctl setup`.", err=True)
+            raise typer.Exit(code=2)
+        found = connector_detect.detect(
+            resolve_registry(),
+            mcp_list_output=connector_detect.run_claude_mcp_list(resolve_claude_bin(claude_bin)),
+            run_bash=connector_detect.run_bash_probe,
+        )
+        payload = tools(vault, detections=found, plugin_root=_default_plugin_root(), plugin_version=__version__)
+        if json_out:
+            typer.echo(_json.dumps(payload, indent=2))
+            return
+        for row in payload["tools"]:
+            typer.echo(f"{row['key']}\t{'on' if row['on'] else 'off'}\t{row['status']}")
+
+    def _change_shipped(key: str, *, on: bool, inputs: list[str], no_wait: bool, json_out: bool) -> None:
+        import json as _json
+
+        from scout import __version__
+        from scout import paths as _paths
+        from scout.scripts.connector_probes import _default_plugin_root
+        from scout.scripts.shipped_connector_ops import change
+
+        bad = [pair for pair in inputs if "=" not in pair]
+        if bad:
+            raise typer.BadParameter(f"expected NAME=VALUE, got {bad[0]!r}", param_hint="--input")
+        out = change(
+            _paths.data_dir(),
+            on={key} if on else (),
+            off=() if on else {key},
+            inputs=dict(pair.split("=", 1) for pair in inputs),
+            plugin_root=_default_plugin_root(),
+            plugin_version=__version__,
+            wait=not no_wait,
+        )
+        if json_out:
+            typer.echo(_json.dumps(out.to_json(), indent=2))
+        else:
+            for issue in out.issues:
+                typer.echo(f"error: {issue.message}", err=True)
+            if out.message:
+                typer.echo(out.message, err=out.exit_code in (1, 2, 4))
+        raise typer.Exit(code=out.exit_code)
+
+    @connectors_app.command("enable")
+    def cli_connectors_enable(
+        key: str = typer.Argument(..., help="slack, calendar, email, linear, github, granola, fathom, drive, …"),
+        inputs: list[str] = typer.Option(
+            [], "--input", help="NAME=VALUE the tool needs: user_slack_id, github_username, github_repos."
+        ),
+        no_wait: bool = typer.Option(False, "--no-wait", help="Don't wait for a running session; status busy."),
+        json_out: bool = typer.Option(False, "--json", help="Emit the outcome as JSON."),
+    ) -> None:
+        """Have Scout read a tool it ships a connector for, from the next run on. Connect it to Claude first."""
+        _change_shipped(key, on=True, inputs=inputs, no_wait=no_wait, json_out=json_out)
+
+    @connectors_app.command("disable")
+    def cli_connectors_disable(
+        key: str = typer.Argument(..., help="The connector to turn off; `scoutctl connectors enable` brings it back."),
+        no_wait: bool = typer.Option(False, "--no-wait", help="Don't wait for a running session; status busy."),
+        json_out: bool = typer.Option(False, "--json", help="Emit the outcome as JSON."),
+    ) -> None:
+        """Stop reading a tool. Notes it already led to stay."""
+        _change_shipped(key, on=False, inputs=[], no_wait=no_wait, json_out=json_out)
 
     @connectors_app.command("snapshot")
     def cli_connectors_snapshot(
@@ -9837,7 +9918,7 @@ def try_cmd(
         help="Scout.app's setup: use the `look` an earlier --dry-run --json printed; read nothing else on this Mac.",
     ),
 ) -> None:
-    """Try Scout with no connectors: read this Mac, rank what's open, write a starter Scout folder."""
+    """Try Scout with no connectors: read this computer, rank what's open, write a starter Scout folder."""
     import functools as _functools
     import io as _io
     import os as _os
