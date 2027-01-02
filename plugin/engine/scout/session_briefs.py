@@ -18,7 +18,7 @@ the prompt names the subject (or the session works in one of its folders), once 
   run that read something hostile must not be able to write there: it is one of the places both layers of the run
   gate protect (:data:`scout.kb.hook_paths.SESSION_BRIEFS`), and :func:`add` and :func:`remove` refuse in a run.
 - **It stays on this computer's side.** ``.scout-state`` is local-only in the privacy policy, and a cloud session
-  gets no brief.
+  gets no brief. The folder's own ``.gitignore`` keeps the briefs out of the vault's history.
 - ``.scout-logs/session-briefs.jsonl`` has a row for each brief handed over: when, which session, which brief, and
   why. It holds no prompt text. It is also how a session gets each brief once.
 """
@@ -278,6 +278,9 @@ def add(vault: Path, name: str, raw: str, env: Mapping[str, str] | None = None, 
     if path.exists() and not replace:
         raise BriefError(f"there is already a brief called {name}: pass --replace to replace it")
     path.parent.mkdir(parents=True, exist_ok=True)
+    # First, so that no commit of the vault can come between: sessions commit it by themselves, and the vault's own
+    # .gitignore leaves most of .scout-state in.
+    safe_write.atomic_write_text(path.parent / ".gitignore", "*\n")
     safe_write.atomic_write_text(path, raw)
     return brief
 

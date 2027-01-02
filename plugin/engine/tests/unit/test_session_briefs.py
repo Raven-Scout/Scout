@@ -316,3 +316,12 @@ def test_the_list_names_what_is_gone_or_unusable(vault: Path, tmp_path: Path) ->
     (sb.folder(vault) / "bad.md").write_text("no settings", encoding="utf-8")
     listed = CliRunner().invoke(app, ["briefs", "list"]).output
     assert "gone.md isn't in the vault" in listed and "bad.md: not used" in listed
+
+
+def test_a_brief_stays_out_of_the_vaults_git(vault: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(vault)], check=True)
+    sb.add(vault, "other", "---\nfor: [Other]\n---\nRead this.\n")
+    subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
+    staged = subprocess.run(["git", "-C", str(vault), "ls-files"], check=True, capture_output=True, text=True).stdout
+    assert "session-briefs" not in staged
+    assert "other" in [b.name for b in sb.load(vault)[0]]
