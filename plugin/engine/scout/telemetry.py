@@ -41,7 +41,8 @@ from pathlib import Path
 from typing import Any
 
 from scout import __version__, safe_write
-from scout.kb.hook_paths import TELEMETRY_NAME, account_home
+from scout.kb import hook_paths
+from scout.kb.hook_paths import TELEMETRY_NAME
 
 SCHEMA = 1
 REPORT_SCHEMA = 1  # `scoutctl telemetry status --json`, which the Mac app reads
@@ -78,7 +79,7 @@ OFF = State()
 
 def store_path() -> Path:
     """The owner store, under the account's home (never ``$HOME``, which a run sets its own of)."""
-    return account_home() / ".local" / "state" / "scout" / TELEMETRY_NAME
+    return hook_paths.account_home() / ".local" / "state" / "scout" / TELEMETRY_NAME
 
 
 def _time(value: object) -> _dt.datetime | None:
@@ -172,7 +173,7 @@ def shell_opts_out(shell: str | None = None, *, timeout: float = SHELL_TIMEOUT_S
         try:
             proc = subprocess.Popen(
                 [shell, "-l", "-i", "-c", f"echo {_SHELL_MARK}; env"],
-                cwd=str(account_home()),
+                cwd=str(hook_paths.account_home()),
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.DEVNULL,
