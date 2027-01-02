@@ -215,6 +215,8 @@ struct SettingsView: View {
         // Labels itself, and shows only once the engine reports an agent copy (#550).
         if !appState.engineGatesTabs {
             AgentCopiesSection(service: appState.delegateStatus, review: appState.inboxReview)
+            // Labels itself too, and shows only while a note waits. It needs no agent copy.
+            ResearchReviewSection(service: appState.inboxReview, vault: appState.scoutDirectory)
         }
     }
 

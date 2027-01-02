@@ -455,7 +455,8 @@ final class AppState: ObservableObject {
         self.runProtection = runProtection
         self.delegateStatus = delegateStatus
         self.claudeSignIn = claudeSignIn
-        // Settings ▸ Agent copies ▸ Review (#550 V4b3) and the Changes tab: `gatedEngine` and `gatedRunner`, above.
+        // Settings ▸ Agent copies ▸ Review (#550 V4b3), Settings ▸ Research from agents and the Changes tab:
+        // `gatedEngine` and `gatedRunner`, above.
         self.inboxReview = InboxReviewService(
             runner: gatedRunner,
             environment: ["SCOUT_DATA_DIR": scoutDir.path],
