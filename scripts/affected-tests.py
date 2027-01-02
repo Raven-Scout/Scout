@@ -2,6 +2,7 @@
 """Name the engine's test files a change can affect, or say to run them all (#933).
 
     scripts/affected-tests.py [BASE]          # BASE defaults to origin/main
+    scripts/affected-tests.py --direct        # only the tests closest to the change
 
 Compares the working tree (commits since the merge base with BASE, staged and
 unstaged edits, untracked files) and prints the test files to run, one per
@@ -36,6 +37,13 @@ conftests and test helpers still count every import). It picks far fewer
 files and can miss a test that reaches the change only through a function
 that imports it when called: use it for a quick local loop, never as the last
 check before pushing.
+
+``--direct`` is the shortest list, a few files for most changes, and what
+``scripts/check.py`` runs: the tests that import a changed module themselves
+or name a changed file. Where more than ``HUB`` test files do (scout/cli.py),
+it keeps those that mention a function or command the change is in. It says
+"run everything" only for a conftest.py. It misses a test that reaches the
+change through another module, so CI may still find one.
 
 It is a local convenience, not CI's gate: CI still runs everything. It needs
 only the standard library and git.
@@ -74,6 +82,12 @@ PACKAGE_WALK = re.compile(r"walk_packages|iter_modules")
 SOURCE_SCAN = re.compile(r"(?:\brglob\(|\.glob\(|os\.walk\()")
 PY_PATTERN = re.compile(r"[\"'][^\"'\n]*scout/[^\"'\n]*\*[^\"'\n]*\.py[\"']")  # "engine/scout/**/*.py"
 DOTTED = re.compile(r"\b(?:scout|tests)(?:\.[A-Za-z_][A-Za-z0-9_]*)+\.?")
+# --direct: a module with more direct test files than this is narrowed to what the change touched.
+HUB = 40
+# --direct: every command's help and exit codes are checked here, whatever the command.
+CLI_TESTS = ("tests/unit/test_cli_help_text.py", "tests/unit/test_cli_surface.py")
+# --direct: names too common to look for alone; these are looked for with their folder.
+COMMON_NAMES = ("README.md", "SKILL.md", "CLAUDE.md", "__init__.py", "__main__.py", "cli.py")
 CHANGELOG_FRAGMENT = re.compile(r"(^|/)changelog\.d/[^/]+\.md$")
 
 
@@ -298,6 +312,98 @@ def select(changes: list[tuple[str, str]], engine: Path, graph: Graph | None = N
     return sel
 
 
+def changed_lines(base: str, repo: Path, path: str) -> set[int]:
+    """The line numbers, in the working tree's copy, that differ from the merge base with BASE."""
+    diff = subprocess.run(
+        ["git", "-C", str(repo), "diff", "-U0", "--no-color", "--no-ext-diff", merge_base(base, repo), "--", path],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    lines: set[int] = set()
+    for start, count in re.findall(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.MULTILINE):
+        # A pure deletion has count 0 and names the line before it.
+        lines |= set(range(int(start), int(start) + max(int(count or 1), 1)))
+    return lines
+
+
+def touched(src: str, lines: set[int]) -> list[set[str]]:
+    """What a test of the changed lines would mention: for each top-level function or class they are in,
+    its name; for a command, also ``{group, command}``, which a test has to name together."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    wanted: list[set[str]] = []
+    # Some groups are defined inside a function that registers them, so look at every depth.
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+        if not lines & set(range(first, (node.end_lineno or node.lineno) + 1)):
+            continue
+        wanted.append({node.name})
+        for deco in node.decorator_list:
+            func = deco.func if isinstance(deco, ast.Call) else None
+            if not (isinstance(func, ast.Attribute) and func.attr == "command" and isinstance(func.value, ast.Name)):
+                continue
+            args = deco.args if isinstance(deco, ast.Call) else []
+            given = args[0].value if args and isinstance(args[0], ast.Constant) else None
+            command = given if isinstance(given, str) else node.name.strip("_").replace("_", "-")
+            group = func.value.id.removesuffix("app").strip("_").replace("_", "-")
+            wanted.append({group, command} if group else {command})
+    return wanted
+
+
+def _mentions(src: str, wanted: list[set[str]]) -> str | None:
+    for words in wanted:
+        if all(re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", src) for w in words):
+            return " ".join(sorted(words))
+    return None
+
+
+def select_direct(changes: list[tuple[str, str]], engine: Path, base: str, repo: Path) -> Selection:
+    """The tests closest to the change: a few files, and it can miss some."""
+    sel = Selection()
+    graph = build_graph(engine, lazy=False)
+    importers = graph.importers()
+    by_path = {str(p): m for m, p in graph.files.items()}
+    tests = {m for m, p in graph.files.items() if is_test_file(p)}
+
+    def pick(mods: set[str], why: str) -> None:
+        for m in mods:
+            sel.tests.setdefault(str(graph.files[m]), why)
+
+    for _status, path in changes:
+        repo_path = PurePosixPath(path)
+        if CHANGELOG_FRAGMENT.search(path):
+            continue  # scripts/check.py and CI run the changelog check itself
+        if repo_path.name == "conftest.py":
+            sel.all_reason = f"{path} changed: its fixtures reach every test below it"
+            return sel
+        mod = by_path.get(path.removeprefix(f"{ENGINE}/"))
+        if mod in tests:
+            pick({mod}, "changed")
+            continue
+        name = repo_path.name if repo_path.name not in COMMON_NAMES else "/".join(repo_path.parts[-2:])
+        near = {t for t in tests if name in graph.text[t]}
+        if mod:
+            near |= importers.get(mod, set()) & tests
+            if mod.startswith("tests."):  # a helper: what uses it, through other helpers too
+                near |= _reverse_closure(importers, {mod}) & tests
+        elif path.startswith("plugin/phases/"):
+            near |= {t for t in tests if t.rpartition(".")[2].startswith("test_phase")}
+        why = f"imports or names {name}"
+        if len(near) > HUB and mod:
+            wanted = touched(graph.text[mod], changed_lines(base, repo, path))
+            near = {t for t in near if _mentions(graph.text[t], wanted)}
+            why = f"mentions what changed in {name}"
+        pick(near, why)
+        if mod and repo_path.name == "cli.py":
+            pick({m for m in tests if str(graph.files[m]) in CLI_TESTS}, "checks every command")
+    return sel
+
+
 def _reverse_closure(importers: dict[str, set[str]], start: set[str]) -> set[str]:
     """The given modules and every module that imports one of them, directly or not."""
     seen, todo = set(start), deque(start)
@@ -320,14 +426,18 @@ def _chain(graph: Graph, via: dict[str, str], test: str) -> str:
     return "imports " + " <- ".join(reversed(hops))
 
 
+def merge_base(base: str, repo: Path) -> str:
+    cmd = ["git", "-C", str(repo), "merge-base", base, "HEAD"]
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+
+
 def changed_files(base: str, repo: Path) -> list[tuple[str, str]]:
     def git(*args: str) -> str:
         return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
 
-    merge_base = git("merge-base", base, "HEAD").strip()
     seen: dict[str, str] = {}
     # Against the working tree: commits since the merge base, staged and unstaged edits.
-    for line in git("diff", "--name-status", "-M", merge_base).splitlines():
+    for line in git("diff", "--name-status", "-M", merge_base(base, repo)).splitlines():
         fields = line.split("\t")
         status = fields[0]
         for p in fields[1:]:  # a rename names both sides: both count as renamed
@@ -344,7 +454,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1], help=argparse.SUPPRESS)
     ap.add_argument("--explain", action="store_true", help="say on stderr why each test file was chosen")
-    ap.add_argument(
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--direct",
+        action="store_true",
+        help="only the tests that import or name what changed: the shortest list, and it can miss some",
+    )
+    mode.add_argument(
         "--heuristic",
         action="store_true",
         help="follow only module-level imports in scout/: far fewer files, and it can miss some",
@@ -359,7 +475,11 @@ def main(argv: list[str] | None = None) -> int:
         print("tests/")
         return 0
     engine = repo / ENGINE
-    sel = select(changes, engine, build_graph(engine, lazy=not args.heuristic))
+    if args.direct:
+        sel = select_direct(changes, engine, args.base, repo)
+        print("affected-tests: direct: only the closest tests; CI runs them all", file=sys.stderr)
+    else:
+        sel = select(changes, engine, build_graph(engine, lazy=not args.heuristic))
     if args.heuristic:
         print(
             "affected-tests: heuristic: imports inside scout/ functions not followed, so it can miss tests",
