@@ -757,6 +757,9 @@ Each run updates `~/Scout/action-items/action-items-YYYY-MM-DD.md` and the knowl
 **What about costs?**
 Run `/scout-status` to see the budget tracking section, or `scoutctl budget show`. The usage tracker logs every session's cost. The budget check automatically skips sessions when the rolling-window spend crosses the skip threshold. To inspect or adjust the limits, see *"My runs keep getting skipped because of budget"* above — the knobs are `daily_usd`, `window_hours`, `skip_at_pct` and `failure_backoff_minutes`, set with `scoutctl budget set`.
 
+**How do I back up Scout, or move it to another computer?**
+`scoutctl backup create` writes the whole Scout folder to one file, checks it, and leaves out keys and sign-ins. `scoutctl backup restore FILE` puts it back in an empty folder, sets up the scheduled jobs and lists what to sign in to again. The steps are in [Back up Scout, or move it to a new computer](https://github.com/Raven-Scout/Scout/blob/main/docs/moving-computers.md).
+
 **How do I uninstall / start over?**
 See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-setup.md): it stops the scheduled jobs (launchd or cron) and deletes `~/Scout`, so copy out anything you want to keep first. If you stored a long-lived sign-in token, run `scoutctl auth clear` before that. Then remove the plugin with `claude plugin uninstall scout@scout-plugin`, and delete what is left: `rm -rf ~/.local/bin/scoutctl ~/.local/state/scout`.
 
