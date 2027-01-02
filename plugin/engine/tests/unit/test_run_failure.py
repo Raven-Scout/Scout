@@ -81,7 +81,10 @@ def _transcript(vault: Path, *rows: dict | str, name: str = NAME, stem: str = "s
     [
         # The login or the token: a person has to act.
         (REJECTED, 1, "oauth_expired", False),
-        ("OAuth token has expired", 1, "oauth_expired", False),
+        ("OAuth session expired and could not be refreshed", 1, "oauth_expired", False),
+        # Its access token ended: the wrapper renews the login first, where it can (#893).
+        ("Failed to authenticate. API Error: 401 OAuth access token has expired.", 1, "oauth_expired", True),
+        ("OAuth token has expired", 1, "oauth_expired", True),
         ("Not logged in \u00b7 Please run /login", 1, "oauth_expired", False),
         # The account itself may not use Claude Code: not a login to renew, and no retry helps.
         ("Your account does not have access to Claude Code. Please run /login.", 1, "no_access", False),
@@ -680,3 +683,20 @@ def test_judge_says_when_a_retry_can_help(vault: Path) -> None:
     )
 
     assert got.stdout.splitlines()[:3] == ["class=network", "retry=1", "why=network"]
+
+
+EXPIRED = "Failed to authenticate. API Error: 401 OAuth access token has expired."
+
+
+@pytest.mark.parametrize(
+    ("refresh", "why", "retry"),
+    [("", "login_expired", True), ("ok", "login_expired", True), ("rejected", "login_rejected", False)],
+)
+def test_an_expired_access_token_is_retried_unless_the_login_has_ended(refresh: str, why: str, retry: bool) -> None:
+    verdict = judge([EXPIRED], 1, login_refresh=refresh)
+
+    assert (verdict.failure_class, verdict.why, verdict.retry) == ("oauth_expired", why, retry)
+
+
+def test_another_runtime_never_retries_an_expired_claude_login() -> None:
+    assert not judge([EXPIRED], 1, runtime="codex").retry

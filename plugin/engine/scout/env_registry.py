@@ -628,7 +628,10 @@ REGISTRY: tuple[EnvVar, ...] = (
     ),
     _v(
         "SCOUT_PRERUN_REFRESH",
-        "`0` turns off the pre-run Claude login refresh the retry wrapper does for a login-based claude-code run.",
+        (
+            "`0` turns off the Claude login refresh the retry wrapper does before a login-based claude-code run, and "
+            "the one that keeps the login fresh while the run is going."
+        ),
         default="`1` (refresh on)",
         set_by=("user",),
         where=("templates/scripts/claude-with-retry.sh.tmpl", "engine/scout/run_login_refresh.py"),

@@ -213,7 +213,13 @@ generated with `SCOUT_REGEN_CONTRACT=1`) only once the app reads it (§8). Until
 cheapest model with no tools, MCP servers or user settings, before every claude-code run on the login.
 It is on by default (`SCOUT_PRERUN_REFRESH=0` turns it off), at the maintainer's request, although the
 text below has it off. It renews only an access token the CLI considers due, so it doesn't cover a run
-longer than the token it starts with. R1 or R2 still replaces it once Phase 0 has measured them.*
+longer than the token it starts with. `scoutctl auth keep-login` does (#893): it renews the login beside
+the run, by R1 (§9, "Measured on Linux"). R1 could replace R3 before the run too, but a refused login
+would then no longer be noticed there. A Mac that slept past the token's end can still lose that race: the
+run's next request goes out before the renewal lands, or the token refreshed before the run ended before the
+session began. So a sandboxed run on the login that fails with "OAuth access token has expired" (verdict
+`login_expired`) is refreshed once outside the sandbox and tried again, or resumed from its commits, like a
+sign-in race. Only a refresh that Claude rejects, or a second expiry, tells the owner to sign in.*
 
 The access token inside the login is short-lived and is refreshed by whichever Claude Code process
 needs it first. A run inside the sandbox can't refresh it (§2.2), so a run must start with an access
@@ -364,7 +370,18 @@ contract fixture. The design of what shipped is `2026-12-08-sign-in-to-claude-ag
 
 ## 9. Phase 0: measure before building (no model spend, no live-auth changes)
 
-*No results are recorded yet. R3 went out ahead of it as a stopgap.*
+*Not run on a Mac yet. R3 went out ahead of it as a stopgap.*
+
+**Measured on Linux** (2026-12-31, CLI 2.1.358, a made-up login, a stand-in server, `~/.claude` read-only for
+the run as in the sandbox):
+
+- A run whose access token ends partway gets a 401 on its next request, exits 1 and says "Failed to
+  authenticate. API Error: 401 OAuth token has expired". It sends no refresh.
+- The same run goes on when another process renews the stored login first: the CLI reads it again.
+- R1 exists. With 300 seconds or fewer left, `claude plugin list` and `claude mcp list` renew the login with
+  no model call, and with more left they don't. `claude auth status` renews it only while the account's
+  profile isn't cached yet, so it can't be relied on.
+- Still open for a Mac: the same with the login in the Keychain, and how long an access token lasts.
 
 All on a test account or with the owner's go; never `scoutctl auth clear|sign-in|setup-token` on the
 live setup.

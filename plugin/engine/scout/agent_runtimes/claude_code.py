@@ -199,10 +199,11 @@ class ClaudeCode:
             return Failure(FailureKind.OTHER, None, "exit 0")
         verdict = run_failure.judge(run_failure.own_lines(log_tail), exit_code)
         detail = verdict.line or f"exit {exit_code}"
+        # An expired access token is retried only by the wrapper, which can renew the login first.
+        if verdict.why in ("login_rejected", "login_expired"):
+            return Failure(FailureKind.AUTH, None, detail)
         if verdict.retry:
             return Failure(FailureKind.TRANSIENT, None, detail)
-        if verdict.why == "login_rejected":
-            return Failure(FailureKind.AUTH, None, detail)
         if verdict.why == "usage_limit":
             return Failure(FailureKind.USAGE_LIMIT, find_reset(detail, now=datetime.now(UTC).astimezone()), detail)
         if verdict.why == "budget":
