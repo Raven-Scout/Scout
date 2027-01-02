@@ -105,4 +105,58 @@ struct OnboardingPlainWordsTests {
             }
         }
     }
+
+    /// Someone offline, or on a network that filters downloads, used to read a raw NSError or Swift enum.
+    @Test("a failed download is said in plain words, with what to do")
+    func failedDownloadsArePlain() {
+        let failures: [any Error] = [
+            URLError(.notConnectedToInternet), URLError(.cannotFindHost), URLError(.badServerResponse),
+            UvInstallerError.checksumMismatch(expected: "aa", actual: "bb"), UvInstallerError.binaryNotInArchive,
+            UvInstallerError.extractFailed("tar: Error opening archive"),
+        ]
+        for failure in failures {
+            let text = EngineInstaller.plainFailure(failure)
+            #expect(text.contains("Retry"), "\(text)")
+            for raw in ["NSURLError", "Error Domain", "checksumMismatch", "binaryNotInArchive", "extractFailed", "sha", "Code="] {
+                #expect(!text.contains(raw), "\"\(raw)\" in \(text)")
+            }
+        }
+        #expect(EngineInstaller.plainFailure(URLError(.notConnectedToInternet)).contains("offline"))
+    }
+
+    @Test("install steps are named in plain words")
+    func installStepsArePlain() {
+        for step in InstallStep.allCases {
+            for word in ["venv", "environment", "Register", "Verify"] {
+                #expect(!step.title.contains(word), "\(step.title)")
+            }
+        }
+    }
+
+    /// Don't Allow, when macOS asks about Terminal, must not end setup.
+    @Test("when Terminal can't be opened, setup gives the line to paste")
+    func refusedTerminalGivesTheCommand() {
+        struct Denied: Error, LocalizedError { var errorDescription: String? { "Scout isn't allowed to control the terminal." } }
+        let layout = EngineLayout(home: URL(fileURLWithPath: "/Users/alex")), runner = RuleBasedRunner()
+        let m = OnboardingViewModel(
+            engineState: .notInstalled, layout: layout, release: nil, runner: runner,
+            prerequisites: PrerequisiteChecker(runner: runner, layout: layout, resolveClaude: { _ in nil }, gitCandidates: [], uvCandidates: []),
+            makeInstaller: { _ in nil }, handoff: { _ in throw Denied() }, onFinished: {})
+        m.installClaudeCode()
+        #expect(m.lastError?.contains("isn't allowed to control the terminal") == true)
+        #expect(m.lastError?.hasSuffix(ClaudeCodeCLI.installCommand) == true)
+    }
+
+    @Test("About you says why Continue is off")
+    func identityHintSaysWhatIsMissing() {
+        let m = model()
+        m.step = .identity
+        #expect(m.identityHint != nil)
+        m.identity.userName = "Alex"
+        #expect(m.identityHint != nil)
+        m.identity.userEmail = "alex@example.com"
+        #expect(m.canContinue && m.identityHint == nil)
+        m.step = .connectors
+        #expect(m.identityHint == nil)
+    }
 }

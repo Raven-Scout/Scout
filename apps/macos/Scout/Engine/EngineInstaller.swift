@@ -5,12 +5,12 @@ nonisolated enum InstallStep: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .ensureUv: return "Get uv (Python)"
-        case .unpackEngine: return "Unpack engine"
-        case .buildVenv: return "Build Python environment"
-        case .registerWithClaudeCode: return "Register with Claude Code"
-        case .bootstrapVault: return "Set up Scout folder and schedule"
-        case .verify: return "Verify"
+        case .ensureUv: return "Download a helper program (uv)"
+        case .unpackEngine: return "Unpack Scout's engine"
+        case .buildVenv: return "Set up Scout's own Python"
+        case .registerWithClaudeCode: return "Add Scout to Claude Code"
+        case .bootstrapVault: return "Set up the Scout folder and schedule"
+        case .verify: return "Final check"
         }
     }
 }
@@ -84,7 +84,10 @@ actor EngineInstaller {
             } catch let skip as Skipped {
                 report(step, .skipped(skip.reason), skip.reason)
             } catch {
-                report(step, .failed(String(describing: error)), String(describing: error))
+                let raw = String(describing: error), words = Self.plainFailure(error)
+                report(step, .failed(words), words)
+                // The user reads the plain words; install.log also keeps what the system said.
+                if raw != words { appendLog("\(step.rawValue) error: \(raw)\n") }
                 return false
             }
         }
@@ -95,6 +98,26 @@ actor EngineInstaller {
 
     private nonisolated struct Skipped: Error { let reason: String }
     private nonisolated struct Failure: Error, CustomStringConvertible { let description: String }
+
+    /// A failed step in words for someone who has never seen a stack trace. The installer's own failures already
+    /// say what happened; the system's (no internet, a damaged download) would print as raw Swift values.
+    nonisolated static func plainFailure(_ error: Error) -> String {
+        switch error {
+        case let e as URLError:
+            switch e.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
+                return "This Mac seems to be offline. Connect to the internet, then choose Retry."
+            default:
+                return "The download from github.com didn't work. Check your internet connection, then choose Retry. "
+                    + "If you're on a company network, it may block github.com: ask your IT team."
+            }
+        case UvInstallerError.checksumMismatch, UvInstallerError.binaryNotInArchive, UvInstallerError.extractFailed:
+            return "The download arrived damaged or changed, so Scout didn't use it. Choose Retry to download it again. "
+                + "If you're on a company network that filters downloads, ask your IT team."
+        default:
+            return String(describing: error)
+        }
+    }
 
     /// Single-line preview of process output for error messages. A pure,
     /// `nonisolated` copy of `ScheduleService.previewBytes` (that one is
@@ -203,7 +226,8 @@ actor EngineInstaller {
                                          environment: Self.venvEnvironment(layout: layout, version: version, uv: uvURL), workingDirectory: engineRoot)
         if build.exitCode != 0 {
             let preview = Self.preview(build.stderr.isEmpty ? build.stdout : build.stderr, max: 400)
-            throw Failure(description: "install-venv.sh failed: \(preview)")
+            throw Failure(description: "Scout couldn't set up its Python. This step downloads from the internet, so check your connection, then choose Retry. "
+                + "Details: install-venv.sh failed: \(preview)")
         }
         let check = try await runner.run(executable: scoutctl, arguments: ["version"], environment: [:], workingDirectory: nil)
         let got = String(data: check.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)

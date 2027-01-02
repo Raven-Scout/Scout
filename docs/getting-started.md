@@ -9,16 +9,20 @@ two sources disagree, it shows you both and asks.
 
 ## Before you start
 
-- A Mac with macOS 15.7 or later. To check, choose **About This Mac** in the Apple menu.
+- A Mac with macOS 15.7 or later. To check, choose **About This Mac** in the Apple menu. If yours is older, update macOS
+  first: Scout won't open on it. On a work Mac, you may need your IT team for step 3, which can install Apple's
+  developer tools.
 - A paid Claude plan. Max is recommended, because Scout uses your plan every time it runs: about eight times on a
   weekday, plus a few extra runs when its budget allows.
 - Your tools, connected to Claude. Go to [claude.ai/settings/connectors](https://claude.ai/settings/connectors), sign
-  in, and connect the ones you use. If you use Slack, connect it: Scout can then send you a short summary there.
+  in, and connect the ones you use. If you use Slack, connect it: Scout can then send you a short summary there. If your
+  Claude account is your company's, whoever manages it may have to allow a tool before you can connect it.
 
 ## Set it up
 
 1. **Get the app.** [Download Scout](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg), open the
-   file, drag **Scout** into **Applications**, then open it from there.
+   file, drag **Scout** into **Applications**, then open it from there. If macOS says Scout was downloaded from the
+   internet and asks whether to open it, choose **Open**.
 2. **Welcome.** Scout suggests a new folder called `Scout` for its notes. Keep it and choose **Continue**.
 3. **Check this Mac.** Scout runs on Claude Code, a program from Anthropic. Next to anything without a tick, press its
    button: **Install in Terminal…**, **Sign in…** or **Install…**. If macOS asks whether Scout may control Terminal,
@@ -32,6 +36,10 @@ two sources disagree, it shows you both and asks.
    Slack member ID: in Slack, open your profile, choose **⋮**, then **Copy member ID**. Choose **Create Scout folder**,
    then **Continue**.
 6. **Done.** Choose **Run your first briefing now**, then **Open Scout**. The briefing works in the background.
+
+The first briefing can take a while. When it's done, your list is under **Action Items**.
+
+**If macOS says a background item was added,** that's the schedule that starts Scout's runs. Leave it on.
 
 **If a button in step 3 doesn't open Terminal,** open the Terminal app yourself (press ⌘ and Space, then type
 Terminal). Paste the first line, press Return and wait for it to finish. Then paste the second, which opens your
@@ -65,6 +73,13 @@ work, it sends what it reads to Claude under your own account. Nothing goes to t
 
 ## If something's wrong
 
+- **Setup stopped with a red message.** Most often the internet connection dropped, or a company network blocked a
+  download. Check the connection and choose **Retry**. It carries on where it stopped.
+- **Claude says your account can't use Claude Code.** Scout needs a paid Claude plan. If you have one, open **Settings ▸
+  Engine**, choose **Sign in to Claude again** and use that account. If the account is your company's, ask whoever manages
+  it to allow Claude Code.
+- **The first briefing never appeared.** Open **Today**, which says whether the run is still working, finished or failed,
+  and why.
 - **Scout has gone quiet.** Most often your Claude sign-in has expired. Open **Settings ▸ Engine** and choose **Sign in
   to Claude again**.
 - **A tool stopped working.** Reconnect it at

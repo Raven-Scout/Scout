@@ -107,6 +107,13 @@ final class OnboardingViewModel: ObservableObject {
     /// Where the "About you" name is kept as the comment byline (Settings ▸
     /// General ▸ Your name, UI audit #85). Nil writes nothing (tests).
     private let authorDefaults: UserDefaults?
+    private let signInLauncher: any LineProcessLaunching
+
+    /// Why Continue is off on "About you", or nil when nothing is missing.
+    var identityHint: String? {
+        guard step == .identity, !canContinue, dailyBudgetIsValid else { return nil }
+        return "Enter your name and a full email address to continue."
+    }
 
     static let briefingSlotType = "briefing"   // `SlotType.BRIEFING` in plugin/engine/scout/schedule.py
 
@@ -117,10 +124,12 @@ final class OnboardingViewModel: ObservableObject {
          openURL: @escaping @MainActor (URL) -> Void = { _ = NSWorkspace.shared.open($0) },
          appVault: URL? = nil,
          authorDefaults: UserDefaults? = nil,
+         signInLauncher: any LineProcessLaunching = SystemLineProcessLauncher(),
          onFinished: @escaping () -> Void) {
         self.engineState = engineState; self.layout = layout; self.release = release; self.runner = runner
         self.checker = prerequisites; self.makeInstaller = makeInstaller; self.handoff = handoff; self.openURL = openURL
         self.appVault = appVault; self.authorDefaults = authorDefaults; self.onFinished = onFinished
+        self.signInLauncher = signInLauncher
         let vault = engineState.install?.vault ?? layout.home.appending(path: "Scout")
         self.vaultPath = vault.path
         self.identity = Self.prefilledIdentity(gitName: nil, gitEmail: nil, vault: vault)
@@ -140,9 +149,10 @@ final class OnboardingViewModel: ObservableObject {
 
     var claudePath: URL? { if case .installed(let p, _)? = prerequisites?.claude { return p }; return nil }
 
-    /// The fallback sign-in for scheduled runs on the Ready step (#894), through the engine this flow set up.
+    /// Signing in to Claude in the browser once the engine is installed, and the fallback sign-in for scheduled
+    /// runs on the Ready step (#894), both through the engine this flow set up.
     private(set) lazy var claudeSignIn = ClaudeSignInService(
-        runner: runner, environment: [:],
+        runner: runner, launcher: signInLauncher, environment: [:],
         scoutctl: { [weak self] in self?.engineScoutctl },
         claudePath: { [weak self] in self?.claudePath?.path })
 
@@ -523,9 +533,19 @@ final class OnboardingViewModel: ObservableObject {
 
     func installClaudeCode() { runHandoff(ClaudeCodeCLI.installCommand) }
 
+    /// In Terminal: the only way before the engine is installed, and the way out when the browser sign-in fails.
     func signIn() {
         guard let claudePath else { return }
         runHandoff(ClaudeCodeCLI.loginCommand(claude: claudePath))
+    }
+
+    /// Signs in with only a browser window, as Settings does. The engine does it, so without one this is `signIn`.
+    /// Afterwards Claude Code itself is asked, whatever the sign-in reported.
+    func signInWithBrowser() async {
+        guard claudePath != nil else { return }
+        guard engineScoutctl != nil else { return signIn() }
+        await claudeSignIn.signIn(.login)
+        await recheckPrerequisites()
     }
 
     /// Apple's own installer dialog; the user re-checks once it finishes.
@@ -534,7 +554,17 @@ final class OnboardingViewModel: ObservableObject {
     }
 
     private func runHandoff(_ command: String) {
-        do { try handoff(command) } catch { lastError = "Could not open Terminal: \(error.localizedDescription)" }
+        do { try handoff(command) } catch { lastError = Self.handoffFailure(command, reason: error.localizedDescription) }
+    }
+
+    /// Someone who chose Don't Allow when macOS asked about Terminal can still finish: the button's command, to
+    /// paste by hand (the getting-started guide gives the same way out).
+    static func handoffFailure(_ command: String, reason: String) -> String {
+        """
+        Scout couldn't open Terminal: \(reason)
+        You can also do this step yourself. Open the Terminal app (press ⌘ and Space, type Terminal, press Return), paste this line and press Return:
+        \(command)
+        """
     }
 
     // MARK: engine
@@ -552,7 +582,7 @@ final class OnboardingViewModel: ObservableObject {
         identity.connectors = enabledConnectors
         let budget = Self.parseDailyBudget(dailyBudget)
         await runInstaller(steps: [.bootstrapVault, .verify], mode: .install(identity))
-        // A refused vault (e.g. "non-empty but not a Scout vault") is fixed
+        // A refused vault (e.g. "it already has other files in it") is fixed
         // by picking another folder, which lives on the first step — say so
         // here, where the error shows (final review minor).
         if case .failed? = progress[.bootstrapVault]?.status {
@@ -584,7 +614,7 @@ final class OnboardingViewModel: ObservableObject {
         guard let installer else {
             lastError = release == nil
                 ? "This build of Scout carries no engine (Debug build without a bundled tarball)."
-                : "Claude Code wasn't found, so the engine can't be installed. Go Back to Prerequisites to install it (or set its path in Settings ▸ Claude Code), then Retry."
+                : "Claude Code wasn't found, so the engine can't be installed. Choose Back to go to Check this Mac, install it there, then come back and choose Retry."
             return false
         }
         for s in steps { progress[s] = nil }
@@ -618,7 +648,7 @@ final class OnboardingViewModel: ObservableObject {
             failure = error.localizedDescription
         }
         guard let failure else { return }
-        appendError("Could not set the daily budget to $\(value): \(failure). Setup is otherwise complete — set it later in Settings ▸ Budget.")
+        appendError("Could not set the daily budget to $\(value): \(failure). Setup is otherwise complete. You can set it later in Settings ▸ Runs.")
     }
 
     // MARK: connectors
@@ -639,7 +669,7 @@ final class OnboardingViewModel: ObservableObject {
     /// undoes a choice the user made since.
     func detectConnectors() async {
         guard let scoutctl = engineScoutctl, let claudePath else {
-            lastError = "Connectors can't be detected without the engine and Claude Code — you can still pick them by hand."
+            lastError = "Scout can't check your tools until its engine and Claude Code are installed. You can still tick them yourself."
             return
         }
         busy = true
@@ -647,7 +677,7 @@ final class OnboardingViewModel: ObservableObject {
         guard let result = try? await runner.run(executable: scoutctl, arguments: ["connectors", "detect", "--json", "--claude-bin", claudePath.path],
                                                  environment: ["SCOUT_DATA_DIR": vaultURL.path], workingDirectory: nil),
               let parsed = ConnectorDetection.parse(result.stdout) else {
-            lastError = "Could not detect connectors — you can still pick them by hand."
+            lastError = "Scout couldn't check which tools are connected. You can still tick them yourself, or choose Check again."
             return
         }
         lastError = nil
@@ -687,13 +717,15 @@ final class OnboardingViewModel: ObservableObject {
         guard let list = try? await runner.run(executable: scoutctl, arguments: ["schedule", "list", "--json"], environment: environment, workingDirectory: nil),
               let slots = try? JSONDecoder().decode([ScheduleSlotSummary].self, from: list.stdout),
               let slot = slots.first(where: { $0.type == Self.briefingSlotType }) ?? slots.first else {
-            lastError = "No briefing slot found in the schedule."
+            lastError = "Scout's schedule has no briefing in it, so there's nothing to run yet. Open Scout and look under Schedules."
             return
         }
         do {
             let r = try await runner.run(executable: scoutctl, arguments: ["schedule", "fire-now", slot.key], environment: environment, workingDirectory: vaultURL)
             if r.exitCode == 0 {
-                briefingStatus = "Started \u{201C}\(slot.key)\u{201D}. It runs in the background; results land in your Scout folder."
+                briefingStatus = slot.type == Self.briefingSlotType
+                    ? "Your first briefing has started. It works in the background and can take a while. Open Scout: your list appears under Action Items when it's done."
+                    : "Scout's first run has started. It works in the background and can take a while. Open Scout: Today shows when it's done."
             } else {
                 lastError = "Could not start the briefing: \(Self.oneLine(r.stderr.isEmpty ? r.stdout : r.stderr))"
             }

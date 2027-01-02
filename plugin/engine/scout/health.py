@@ -139,6 +139,14 @@ FAILURE_LINE_RES: dict[str, tuple[re.Pattern[str], ...]] = {
             r"|Claude Code .{0,80}?sign-in token was still being refreshed)"
         ),
     ),
+    # An account or organization that may not use Claude Code (run_failure.NO_ACCESS_PATTERN).
+    "no_access": (
+        re.compile(
+            r"(?:(?:API )?Error: )?(?:Your (?:account|organization) does not have access to Claude(?: Code)?"
+            r"|Your organization has disabled Claude subscription access)"
+            r"|Your account is on hold and can.{1,3}t (?:use|sign in to) Claude Code"
+        ),
+    ),
     # Claude Code's managed-settings gate (run_failure.ORG_SETTINGS_PATTERN). The line goes on to name the
     # organization, so failure_line() quotes only what is matched here (_MATCH_ONLY_CLASSES).
     "org_settings": (
@@ -535,7 +543,7 @@ def _tail_text(path: Path, *, max_bytes: int = 65536) -> str:
 
 
 # Classes whose line carries a name after the error itself (the organization's): only the match is quoted.
-_MATCH_ONLY_CLASSES = frozenset({"org_settings"})
+_MATCH_ONLY_CLASSES = frozenset({"no_access", "org_settings"})
 
 
 def failure_line(log: Path, failure_class: str) -> str | None:
@@ -830,7 +838,15 @@ _ENGINE_UNREACHABLE_FIX = (
     "what Claude Code printed"
 )
 
+# Claude refused the account itself (failure_class no_access): no run can work until its plan or its owner changes that.
+_NO_ACCESS_FIX = (
+    "Claude says this account can't use Claude Code, which Scout runs on. Sign in again with an account that has a "
+    "paid Claude plan: open Terminal and run claude auth login. If the account belongs to a company, ask whoever "
+    "manages its Claude plan to allow Claude Code. If Claude says the account is on hold, see https://claude.ai/restricted"
+)
+
 _RECURRING_FIX = {
+    "no_access": _NO_ACCESS_FIX,
     "engine_unreachable": _ENGINE_UNREACHABLE_FIX,
     "budget": (
         "These runs reached the per-session cap (claude --max-budget-usd, set by connectors.inputs.max_budget "
@@ -1136,6 +1152,8 @@ def ledger_findings(rows: list[OutcomeRow], *, vault: Path, now: datetime) -> li
                     fix=(
                         _SELF_CLEARING_FIX[newest.failure_class]
                         if races
+                        else _NO_ACCESS_FIX
+                        if newest.failure_class == "no_access"
                         else f"{_ENGINE_UNREACHABLE_FIX}{log_hint}"
                         if newest.failure_class == "engine_unreachable"
                         else f"Run scoutctl bootstrap doctor and read the newest log{log_hint}"

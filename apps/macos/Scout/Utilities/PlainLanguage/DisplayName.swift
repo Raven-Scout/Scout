@@ -317,6 +317,11 @@ nonisolated enum DisplayName {
             title: "Couldn't sign in to Claude",
             why: "Scheduled runs can't sign in to Claude: your Claude login needed renewing, and a run that starts on its own couldn't renew it.",
             fix: "Signing in again doesn't fix this one; a fix is coming in a Scout update. Until then, Scout tries again at the next scheduled time."),
+        // The account itself: no retry helps, and the engine names it (`no_access`, run_failure.py).
+        "noaccess": PlainExplanation(
+            title: "Your Claude account can't use Claude Code",
+            why: "Scout runs on Claude Code, and Claude says this account may not use it. It may have no paid plan, its company may not allow Claude Code, or it may be on hold.",
+            fix: "In Settings ▸ Engine, choose Sign in to Claude again and use an account with a paid Claude plan. If it's a company account, ask whoever manages it to allow Claude Code."),
         "network": PlainExplanation(
             title: "Network problem",
             why: "The run couldn't reach Claude or a connected service.",
@@ -332,7 +337,7 @@ nonisolated enum DisplayName {
         "budget": PlainExplanation(
             title: "Over budget",
             why: "The run used up the budget set for it.",
-            fix: "Raise the budget in Settings ▸ Budget, or leave it: the next run starts with a fresh budget."),
+            fix: "Raise the budget in Settings ▸ Runs, or leave it: the next run starts with a fresh budget."),
         "timeout": PlainExplanation(
             title: "Took too long",
             why: "The run reached its time limit and Scout stopped it.",

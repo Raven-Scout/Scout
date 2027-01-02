@@ -390,7 +390,7 @@ struct LabWriterTests {
 
     @Test @MainActor func problemsForLabErrors() {
         let reserved = WriteProblem.from(LabWriterError.reservedAuthor, action: "comment")
-        #expect(reserved.message == "Your comment name is 'scout', which is Scout's own. Set another name in Settings ▸ Authorship.")
+        #expect(reserved.message == "Your comment name is 'scout', which is Scout's own. Set another name in Settings ▸ General.")
         #expect(reserved.settingsAnchor == SettingsAnchor.authorship)
         #expect(!reserved.retryable)
 

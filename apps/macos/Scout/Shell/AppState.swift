@@ -1035,7 +1035,7 @@ final class AppState: ObservableObject {
         guard let installer else {
             liveUpgradeGeneration = nil
             if automatic { EngineUpgradeFailureMemo.claudeCodeMissing(target: engineRelease.engine.version).save(to: defaults) }
-            engineUpgradeError = "Claude Code wasn't found, so the engine can't be updated. Install Claude Code (or set its path in Settings ▸ Claude Code), then Retry."
+            engineUpgradeError = "Claude Code wasn't found, so the engine can't be updated. Install Claude Code (or set its path in Settings ▸ Advanced), then Retry."
             return
         }
         let ok = await installer.run(steps: EngineUpgrader.upgradeSteps, mode: .upgrade(vault: install.vault ?? scoutDirectory))

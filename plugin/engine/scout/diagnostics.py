@@ -126,6 +126,7 @@ _FAILURE_CLASSES = frozenset(
         "budget",
         "oauth_expired",
         "auth_race",
+        "no_access",
         "org_settings",
         "start_timeout",
         "engine_unreachable",
