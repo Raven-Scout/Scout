@@ -455,6 +455,8 @@ Whenever you flip an item from `[ ]` to `[x]` — or process a {{USER_NAME}}-aut
 - write its Recently Completed entry as usual, but with `Completed by: delegate-<id>` and the row's `commit` as evidence;
 - never write that {{USER_NAME}} did it or confirmed it.
 
+A row with `review: true` is different: {{USER_NAME}} accepted that agent's text today or yesterday, into the file at its `path`. The text is still the agent's. The wrap may say in one line how many they accepted, such as *Yesterday you accepted 12 agent proposals in one batch*; that is their second look at it. Never write that they said or confirmed what the text says.
+
 Credit the other ops on that list (`snooze`, `set-estimate`, `set-block`, `clear-block`) to the agent too. The list holds ids only: there is no agent text to quote, and none to look for.
 
 A `  - delegate-<id>:` comment is that agent's text (privacy phase): never a close-out, status or decision of {{USER_NAME}}'s.

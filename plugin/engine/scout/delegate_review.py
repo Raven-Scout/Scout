@@ -63,7 +63,7 @@ import stat
 import textwrap
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -75,6 +75,8 @@ from scout import delegate_inbox as di
 from scout import delegate_markup as markup
 from scout import delegate_mirror as dm
 from scout import delegate_proposals as dp
+from scout import delegate_records as records_mod
+from scout import redact
 from scout.action_items.edit_lock import edit_lock
 from scout.errors import ActionItemsBusy
 from scout.kb.privacy import FROM_AGENTS
@@ -127,6 +129,35 @@ def look_alikes(text: str) -> list[str]:
         if (len(scripts) > 1 or (main is not None and scripts != {main})) and word not in out:
             out.append(word)
     return out
+
+
+# Credential shapes, long enough that a word like "sk-learn" isn't one. The Telegram and Slack ones are redact.py's.
+_SECRETS = (
+    redact._TELEGRAM_BOT_PATH,
+    redact._TELEGRAM_TOKEN,
+    redact._SLACK_TOKEN,
+    re.compile(r"Bearer\s+(?=\S*\d)[A-Za-z0-9._~+/=-]{16,}"),
+    re.compile(
+        r"(?<![A-Za-z0-9])(?:sk-|gh[pousr]_|github_pat_|glpat-|lin_api_|AIza|ya29\.)(?=\S*\d)[A-Za-z0-9_-]{16,}"
+    ),
+    re.compile(r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY"),
+)
+
+
+def texts(proposal: dp.Proposal) -> list[str]:
+    """Every field of a proposal that holds the agent's own words."""
+    body = proposal.body
+    found = [body.get(k) for k in ("text", "about", "source", "reason", "title", "url")]
+    found.append(body.get("args", {}).get("comment"))
+    for edit in body.get("edits", []):
+        found += [edit["new"]]
+    return [t for t in found if isinstance(t, str)]
+
+
+def secret_like(proposal: dp.Proposal) -> bool:
+    """Whether the agent's text holds the shape of a credential: never accepted, alone or in a batch."""
+    return any(p.search(t) for t in texts(proposal) for p in _SECRETS)
 
 
 # ----- reading what waits --------------------------------------------------------------------------
@@ -251,27 +282,38 @@ def review(
     when = now or dt.datetime.now(dt.UTC)
     items: list[Item] = []
     with di.locked(vault):
-        state = di.load_state(vault)
-        for who in sorted(state.taken):
-            if delegate is not None and who != delegate:
-                continue
-            taken, applied = state.taken[who], state.applied.get(who, {})
-            with _copies(vault, who) as dir_fd:
-                if dir_fd is None:
-                    continue
-                for ulid in sorted(taken):
-                    status = None
-                    proposal = _verified(dir_fd, who, ulid, taken)
-                    if proposal is not None:
-                        status = _status(proposal, applied.get(ulid), when)
-                    if proposal is not None and status is not None:
-                        item = _item(proposal, status)
-                        if proposal.kind == "note_edit":
-                            item.audience = _note_audience(vault, proposal.body["path"])
-                        if proposal.kind == "document":
-                            item.about = f"{item.about}{_replaces(vault, proposal)}"
-                        items.append(item)
+        for proposal, status in waiting(vault, di.load_state(vault), when, delegate=delegate):
+            items.append(item_of(vault, proposal, status))
     return sorted(items, key=lambda i: i.ulid)
+
+
+def item_of(vault: Path, proposal: dp.Proposal, status: str) -> Item:
+    item = _item(proposal, status)
+    if proposal.kind == "note_edit":
+        item.audience = _note_audience(vault, proposal.body["path"])
+    if proposal.kind == "document":
+        item.about = f"{item.about}{_replaces(vault, proposal)}"
+    return item
+
+
+def waiting(
+    vault: Path, state: di.InboxState, when: dt.datetime, *, delegate: str | None = None
+) -> Iterator[tuple[dp.Proposal, str]]:
+    """Each proposal that waits for the owner, with its status: only a copy that is what the pull took."""
+    for who in sorted(state.taken):
+        if delegate is not None and who != delegate:
+            continue
+        taken, applied = state.taken[who], state.applied.get(who, {})
+        with _copies(vault, who) as dir_fd:
+            if dir_fd is None:
+                continue
+            for ulid in sorted(taken):
+                if (applied.get(ulid) or {}).get("outcome") not in (None, "held", "limited"):
+                    continue  # decided: its copy needn't be read
+                proposal = _verified(dir_fd, who, ulid, taken)
+                status = _status(proposal, applied.get(ulid), when) if proposal is not None else None
+                if proposal is not None and status is not None:
+                    yield proposal, status
 
 
 def waiting_reviews(state: di.InboxState, delegate: str) -> list[str]:
@@ -324,49 +366,141 @@ class Decision:
         return asdict(self)
 
 
+@dataclass
+class Accepting:
+    """What one accept, or a whole batch of them, works with. The caller holds the session and inbox locks."""
+
+    vault: Path
+    when: dt.datetime
+    commit: da.Committer
+    state: di.InboxState
+    records: records_mod.Records
+    batch: str | None = None  # the batch's id, for its trailer and on each entry
+    seen: dict[str, da._Seen] = field(default_factory=dict)  # one snapshot of each delegate's mirror, for them all
+
+    def mirror(self, delegate: str) -> da._Seen:
+        if delegate not in self.seen:
+            self.seen[delegate] = da._Seen(self.vault, delegate)
+        return self.seen[delegate]
+
+    def write(
+        self,
+        proposal: dp.Proposal,
+        subject: str,
+        landing: str,
+        rel: str,
+        after: bytes,
+        entry: Mapping[str, Any],
+        *,
+        change: TaskChange | None = None,
+    ) -> str | None:
+        """Write ``after`` at ``rel`` (unless an action-items command made the ``change`` already), commit it with the
+        trailers, and record ``entry`` as this item's decision. The intent goes first, so a crash anywhere after it
+        is settled by the next review or sync (:func:`scout.delegate_records.reconcile`)."""
+        saved = change.saved if change is not None else da._snapshot(self.vault, [rel])
+        full = {**entry, "landing": landing, "at": di._stamp(self.when)}
+        if self.batch is not None:
+            full["batch"] = self.batch
+        ulid = proposal.id
+        try:
+            records_mod.open_intent(self.vault, self.records, ulid, rel=rel, before=saved[self.vault / rel],
+                                    after=after, entry=full, when=self.when)  # fmt: skip
+        except Exception as e:  # not recorded, so nothing may stay written
+            self.records.intents.pop(ulid, None)
+            if change is not None:
+                try:
+                    with edit_lock((self.vault / rel).parent):
+                        left = _put_back(self.vault, saved, change.wrote)
+                except ActionItemsBusy:
+                    left = [rel]
+                if rel in left:
+                    raise RepoSyncError(
+                        "commit_unclear",
+                        f"refused: the accept couldn't be recorded ({type(e).__name__}), and another edit of "
+                        f"{rel} kept it from being put back. The proposal's change is still in the file, "
+                        "not committed: check git diff",
+                    ) from e
+            raise
+        wrote = change.wrote if change is not None else {self.vault / rel: after}
+        if change is None:
+            da._write_bytes(self.vault / rel, after)
+        message = records_mod.message(subject, proposal, landing, self.batch)
+        try:
+            sha = da._commit_change(self.vault, message, saved, self.commit, wrote=wrote)
+        except RepoSyncError as e:
+            if e.code == "commit_failed":  # put back. Anything else keeps the intent: the commit may have landed
+                records_mod.close_intent(self.vault, self.records, ulid)
+            raise
+        self.state.applied.setdefault(proposal.delegate, {})[ulid] = {**full, "commit": sha}
+        di.save_state(self.vault, self.state)
+        records_mod.close_intent(self.vault, self.records, ulid)
+        return sha
+
+
 def accept(
     vault: Path,
     ulid: str,
     *,
     confirm: str | None,
+    previewed: str | None = None,
     now: dt.datetime | None = None,
     env: Mapping[str, str] | None = None,
     commit: da.Committer | None = None,
 ) -> Decision:
-    """Write an observation, a note edit, a document or a held comment into the vault, after the owner typed its
-    ULID again."""
+    """Write an observation, a note edit, a document or a held comment into the vault, or apply an op over today's
+    limit, after the owner typed its ULID again. ``previewed`` (a note edit only) is ``show``'s ``result_sha256``: the
+    edited note must still come out as exactly that."""
     env = os.environ if env is None else env
     headless_gate(env, "Accepting an agent's proposal")
     _confirmed(ulid, confirm, "accept")
-    commit = commit or da._default_commit
     vault = vault.resolve()
-    when = now or dt.datetime.now(dt.UTC)
     with da._session(vault, "inbox review accept"), di.locked(vault):
-        state = di.load_state(vault)
-        delegate = _owner_of(state, ulid)
-        applied = state.applied.setdefault(delegate, {})
-        with _copies(vault, delegate) as dir_fd:
-            proposal = _verified(dir_fd, delegate, ulid, state.taken[delegate]) if dir_fd is not None else None
-            if proposal is None or dir_fd is None:
-                raise RepoSyncError(
-                    "not_taken",
-                    f"refused: {ulid}'s copy is missing, isn't what the pull took, or fails today's text rules (the "
-                    "next inbox apply records it refused); nothing was written",
-                )
-            status = _status(proposal, applied.get(ulid), when)
-            if status not in ("waiting", "held"):
-                why = status or applied.get(ulid, {}).get("outcome")
-                raise RepoSyncError("not_reviewable", f"refused: {ulid} doesn't wait for you to accept it ({why})")
-            if proposal.kind == "observation":
-                decision = _accept_observation(vault, proposal, when, commit, state, applied)
-            elif proposal.kind == "note_edit":
-                decision = _accept_note_edit(vault, proposal, when, commit, state, applied)
-            elif proposal.kind == "document":
-                decision = _accept_document(vault, proposal, when, commit, state, applied)
-            else:
-                decision = _accept_comment(vault, proposal, when, commit, state, applied)
-            _remove_copy(dir_fd, ulid)
-        return decision
+        ctx = accepting(vault, now or dt.datetime.now(dt.UTC), commit or da._default_commit)
+        return accept_one(ctx, ulid, previewed=previewed)
+
+
+def accepting(vault: Path, when: dt.datetime, commit: da.Committer) -> Accepting:
+    """The state and records as they are, once anything a crash left is settled."""
+    state, records = di.load_state(vault), records_mod.load(vault)
+    records_mod.reconcile(vault, state, records, when)
+    return Accepting(vault, when, commit, state, records)
+
+
+def accept_one(ctx: Accepting, ulid: str, *, previewed: str | None = None) -> Decision:
+    """:func:`accept`'s work, for one item: every check, one commit, and the decision recorded."""
+    vault, state = ctx.vault, ctx.state
+    delegate = _owner_of(state, ulid)
+    applied = state.applied.setdefault(delegate, {})
+    with _copies(vault, delegate) as dir_fd:
+        proposal = _verified(dir_fd, delegate, ulid, state.taken[delegate]) if dir_fd is not None else None
+        if proposal is None or dir_fd is None:
+            raise RepoSyncError(
+                "not_taken",
+                f"refused: {ulid}'s copy is missing, isn't what the pull took, or fails today's text rules (the "
+                "next inbox apply records it refused); nothing was written",
+            )
+        status = _status(proposal, applied.get(ulid), ctx.when)
+        if status is None:
+            why = applied.get(ulid, {}).get("outcome")
+            raise RepoSyncError("not_reviewable", f"refused: {ulid} doesn't wait for you to accept it ({why})")
+        if secret_like(proposal):
+            raise RepoSyncError(
+                "secret_like", f"refused: {ulid} holds what looks like a password, key or token; nothing was written"
+            )
+        if previewed is not None and proposal.kind != "note_edit":
+            raise RepoSyncError("bad_arguments", "refused: only a note edit takes --previewed")
+        if proposal.kind == "observation":
+            decision = _accept_observation(ctx, proposal)
+        elif proposal.kind == "note_edit":
+            decision = _accept_note_edit(ctx, proposal, previewed)
+        elif proposal.kind == "document":
+            decision = _accept_document(ctx, proposal)
+        elif status == "limited":
+            decision = _accept_op(ctx, proposal, dir_fd)
+        else:
+            decision = _accept_comment(ctx, proposal)
+        _remove_copy(dir_fd, ulid)
+    return decision
 
 
 def _plain_dirs(vault: Path, parts: Sequence[str]) -> Path:
@@ -424,28 +558,15 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _accept_observation(
-    vault: Path,
-    proposal: dp.Proposal,
-    when: dt.datetime,
-    commit: da.Committer,
-    state: di.InboxState,
-    applied: dict[str, dict[str, Any]],
-) -> Decision:
-    at = di._stamp(when)
+def _accept_observation(ctx: Accepting, proposal: dp.Proposal) -> Decision:
     rel = note_rel(proposal.delegate, proposal.id)
-    folder = _plain_dirs(vault, (*FROM_AGENTS_PARTS, proposal.delegate))
-    path = folder / f"{proposal.id}.md"
-    if os.path.lexists(path):
+    folder = _plain_dirs(ctx.vault, (*FROM_AGENTS_PARTS, proposal.delegate))
+    if os.path.lexists(folder / f"{proposal.id}.md"):
         raise RepoSyncError("note_exists", f"refused: {rel} is already there; left alone")
-    data = _note_text(proposal, at).encode("utf-8")
-    saved = da._snapshot(vault, [rel])
-    da._write_bytes(path, data)
-    message = f"inbox: observation from delegate-{proposal.delegate} ({proposal.id}), accepted by the owner"
-    sha = da._commit_change(vault, message, saved, commit)
-    applied[proposal.id] = {"kind": "observation", "note": rel, "sha256": _sha(data), "commit": sha,
-                            "outcome": "accepted", "at": at}  # fmt: skip
-    di.save_state(vault, state)
+    data = _note_text(proposal, di._stamp(ctx.when)).encode("utf-8")
+    subject = f"inbox: observation from delegate-{proposal.delegate} ({proposal.id}), accepted by the owner"
+    entry = {"kind": "observation", "note": rel, "sha256": _sha(data), "outcome": "accepted"}
+    sha = ctx.write(proposal, subject, "private_note", rel, data, entry)
     return Decision(
         delegate=proposal.delegate,
         ulid=proposal.id,
@@ -536,27 +657,29 @@ def _replaces(vault: Path, proposal: dp.Proposal) -> str:
     return f"; replaces revision {revision}{renamed}"
 
 
-def _accept_document(
-    vault: Path,
-    proposal: dp.Proposal,
-    when: dt.datetime,
-    commit: da.Committer,
-    state: di.InboxState,
-    applied: dict[str, dict[str, Any]],
-) -> Decision:
-    """Write the document's note, or replace it when it holds a lower revision and is still what an accept wrote."""
-    at, body, delegate, ulid = di._stamp(when), proposal.body, proposal.delegate, proposal.id
-    rel = document_rel(delegate, body["document"])
-    path = _plain_dirs(vault, (*FROM_AGENTS_PARTS, delegate)) / rel.rpartition("/")[2]
+@dataclass
+class DocumentPlan:
+    """What accepting a document would write, and the revision its note holds now."""
+
+    rel: str
+    before: bytes | None
+    after: bytes
+    held: int | None
+
+
+def plan_document(vault: Path, proposal: dp.Proposal, at: str) -> DocumentPlan:
+    """The document's note as accepting ``proposal`` would write it, or refuse: every check, nothing written. It may
+    replace a note only when that holds a lower revision and is still what an accept wrote."""
+    body, rel = proposal.body, document_rel(proposal.delegate, proposal.body["document"])
     before: bytes | None = None
     held: int | None = None
-    if os.path.lexists(path):
+    if os.path.lexists(vault / rel):
         if not da._plain(vault, rel):
             raise RepoSyncError("note_unsafe", f"refused: {rel} isn't a plain file; left alone")
         if not da._clean(vault, rel):
             raise RepoSyncError("dirty", f"refused: {rel} has edits not committed yet; commit or discard them first")
-        before = path.read_bytes()
-        found = _held_document(before, delegate, body["document"])
+        before = (vault / rel).read_bytes()
+        found = _held_document(before, proposal.delegate, body["document"])
         if found is None:
             raise RepoSyncError(
                 "note_changed",
@@ -570,34 +693,44 @@ def _accept_document(
                 f"refused: Scout already has revision {held} of this document, and this is revision "
                 f"{body['revision']}, so there is nothing to accept; reject it",
             )
-    data = _document_note(proposal, at)
-    saved = da._snapshot(vault, [rel])
-    da._write_bytes(path, data)
+    return DocumentPlan(rel, before, _document_note(proposal, at), held)
+
+
+def _accept_document(ctx: Accepting, proposal: dp.Proposal) -> Decision:
+    """Write the document's note, or replace the one that holds a lower revision (:func:`plan_document`)."""
+    body, delegate, ulid = proposal.body, proposal.delegate, proposal.id
+    _plain_dirs(ctx.vault, (*FROM_AGENTS_PARTS, delegate))
+    plan = plan_document(ctx.vault, proposal, di._stamp(ctx.when))
     what = f"document {body['document']} revision {body['revision']}"
-    sha = da._commit_change(
-        vault, f"inbox: {what} from delegate-{delegate} ({ulid}), accepted by the owner", saved, commit
-    )
-    entry: dict[str, Any] = {"kind": "document", "note": rel, "document": body["document"],
-                             "revision": body["revision"], "sha256": _sha(data), "commit": sha,
-                             "outcome": "accepted", "at": at}  # fmt: skip
-    if before is not None:
-        entry["before_sha256"] = _sha(before)
-    applied[ulid] = entry
-    di.save_state(vault, state)
+    subject = f"inbox: {what} from delegate-{delegate} ({ulid}), accepted by the owner"
+    entry: dict[str, Any] = {"kind": "document", "note": plan.rel, "document": body["document"],
+                             "revision": body["revision"], "sha256": _sha(plan.after),
+                             "outcome": "accepted"}  # fmt: skip
+    if plan.before is not None:
+        entry["before_sha256"] = _sha(plan.before)
+    sha = ctx.write(proposal, subject, "document", plan.rel, plan.after, entry)
     notes = [
         "Saved as a private note. Your scheduled runs can read it; no connected agent can.",
-        f"To undo it: scoutctl inbox revert {ulid}",
+        f"Undo it with: scoutctl inbox review undo {ulid}",
     ]
-    if held is not None:
-        notes.insert(0, f"It replaced revision {held}; git keeps the earlier text.")
-    return Decision(delegate=delegate, ulid=ulid, outcome="accepted", commit=sha, note=rel, notes=notes)
+    if plan.held is not None:
+        notes.insert(0, f"It replaced revision {plan.held}; git keeps the earlier text.")
+    return Decision(delegate=delegate, ulid=ulid, outcome="accepted", commit=sha, note=plan.rel, notes=notes)
 
 
 def revert_document(
-    vault: Path, delegate: str, ulid: str, entry: dict[str, Any], state: di.InboxState, commit: da.Committer
+    vault: Path,
+    delegate: str,
+    ulid: str,
+    entry: dict[str, Any],
+    state: di.InboxState,
+    commit: da.Committer,
+    *,
+    dry: bool = False,
 ) -> None:
     """``inbox revert`` of an accepted document: put back the revision it replaced, or remove its note when it
-    replaced none, in a commit, only while the note is unchanged since. The caller holds the session and inbox locks."""
+    replaced none, in a commit, only while the note is unchanged since. The caller holds the session and inbox locks.
+    ``dry``: every check, and nothing written."""
     rel, done = str(entry.get("note")), entry.get("commit")
     if rel != document_rel(delegate, str(entry.get("document"))) or not da._plain(vault, rel):
         raise RepoSyncError("revert_conflict", f"refused: {rel} isn't a plain file any more; left alone")
@@ -615,6 +748,8 @@ def revert_document(
         before = shown_before.stdout.encode("utf-8")
         if shown_before.returncode != 0 or not hmac.compare_digest(_sha(before), str(entry["before_sha256"])):
             raise RepoSyncError("revert_conflict", f"refused: the note as it was before {ulid} can't be found")
+    if dry:
+        return
     saved = da._snapshot(vault, [rel])
     if before is None:
         (vault / rel).unlink()
@@ -627,61 +762,124 @@ def revert_document(
     di.save_state(vault, state)
 
 
-def _accept_comment(
-    vault: Path,
-    proposal: dp.Proposal,
-    when: dt.datetime,
-    commit: da.Committer,
-    state: di.InboxState,
-    applied: dict[str, dict[str, Any]],
-) -> Decision:
+def _put_back(
+    vault: Path, saved: Mapping[Path, bytes | None], wrote: Mapping[Path, bytes | None] | None = None
+) -> list[str]:
+    """Put each file back as ``saved`` has it. With ``wrote``, only one that still holds what this accept left there:
+    any other holds an edit made since, and is returned."""
+    left: list[str] = []
+    for path, data in saved.items():
+        now = da._read_plain(vault, str(path.relative_to(vault)))
+        if now == data:
+            continue
+        if wrote is not None and now != wrote[path]:
+            left.append(str(path.relative_to(vault)))
+        elif data is None:
+            path.unlink(missing_ok=True)
+        else:
+            da._write_bytes(path, data)
+    return left
+
+
+@dataclass
+class TaskChange:
+    """What an action-items command did: its files before and after, and the task's lines after."""
+
+    saved: dict[Path, bytes | None]
+    wrote: dict[Path, bytes | None]
+    lines: list[str] | None
+
+
+def _run_on_task(ctx: Accepting, rel: str, tag: str, run: Callable[[], object], what: str) -> TaskChange:
+    """Run an action-items command on ``rel``. One that fails is put back whole."""
+    vault, rels = ctx.vault, [rel, da.ID_MAP_REL]
+    try:
+        # One hold for the snapshot, the change and any putting back, so none of them can touch another edit.
+        with edit_lock((vault / rel).parent):
+            if not da._clean(vault, rel):  # an edit landed while this one waited
+                raise RepoSyncError("dirty", f"refused: {rel} was edited just now; commit the edit, then accept again")
+            saved = da._snapshot(vault, rels)
+            try:
+                run()
+            except Exception as e:
+                _put_back(vault, saved)  # whatever it half-wrote
+                raise RepoSyncError(
+                    "refused", f"refused: {what} on [#{tag}] couldn't be made ({type(e).__name__})"
+                ) from e
+            return TaskChange(saved, da._snapshot(vault, rels), da._task_lines(vault / rel, tag))
+    except ActionItemsBusy as e:
+        raise RepoSyncError("busy", f"refused: {e}") from e
+
+
+def _accept_comment(ctx: Accepting, proposal: dp.Proposal) -> Decision:
     from scout.action_items.add_comment import add_comment
 
-    body = proposal.body
-    delegate, ulid = proposal.delegate, proposal.id
-    entry: dict[str, Any] = {"op": body["op"], "tag": body["tag"], "date": body["date"]}
+    vault, body = ctx.vault, proposal.body
+    delegate, ulid, tag = proposal.delegate, proposal.id, body["tag"]
     rel = da._daily_rel(body["date"])
     if body["date"] != da._today(vault):
         raise RepoSyncError("stale", f"refused: {ulid} is for {body['date']}'s file, and only today's takes changes")
-    seen = da._Seen(vault, delegate)
-    if not seen.commits or not seen.in_mirror(body["date"], body["tag"]):
-        raise RepoSyncError("unknown_item", f"refused: {delegate}'s mirror never showed it [#{body['tag']}]")
+    seen = ctx.mirror(delegate)
+    if not seen.commits or not seen.in_mirror(body["date"], tag):
+        raise RepoSyncError("unknown_item", f"refused: {delegate}'s mirror never showed it [#{tag}]")
     if not da._plain(vault, rel):
         raise RepoSyncError("unknown_item", f"refused: {rel} isn't a plain file; left alone")
     if not da._clean(vault, rel):
         raise RepoSyncError("dirty", f"refused: {rel} has edits not committed yet; commit them, then accept again")
-    if not seen.still_visible(body["date"], body["tag"]):
-        raise RepoSyncError("unknown_item", f"refused: [#{body['tag']}] isn't visible to {delegate} any more")
-    before = da._task_lines(vault / rel, body["tag"])
+    if not seen.still_visible(body["date"], tag):
+        raise RepoSyncError("unknown_item", f"refused: [#{tag}] isn't visible to {delegate} any more")
+    before = da._task_lines(vault / rel, tag)
     if before is None:  # pragma: no cover - still_visible just found it
-        raise RepoSyncError("unknown_item", f"refused: [#{body['tag']}] isn't in {rel}")
-    try:
-        # One hold for the snapshot, the comment and any putting back, so none of them can touch another edit.
-        with edit_lock((vault / rel).parent):
-            if not da._clean(vault, rel):  # an edit landed while this one waited
-                raise RepoSyncError("dirty", f"refused: {rel} was edited just now; commit the edit, then accept again")
-            saved = da._snapshot(vault, [rel, da.ID_MAP_REL])
-            try:
-                add_comment(comment=body["args"]["comment"], by_id=body["tag"], author=f"delegate-{delegate}",
-                            date=dt.date.fromisoformat(body["date"]), data_dir=vault)  # fmt: skip
-            except Exception as e:
-                for path, data in saved.items():  # put back whatever it half-wrote
-                    if da._read_plain(vault, str(path.relative_to(vault))) != data:
-                        if data is None:
-                            path.unlink(missing_ok=True)
-                        else:
-                            da._write_bytes(path, data)
-                raise RepoSyncError("refused", f"refused: the comment couldn't be added ({type(e).__name__})") from e
-    except ActionItemsBusy as e:
-        raise RepoSyncError("busy", f"refused: {e}") from e
-    after = da._task_lines(vault / rel, body["tag"])
-    message = f"inbox: add-comment [#{body['tag']}] from delegate-{delegate} ({ulid}), accepted by the owner"
-    sha = da._commit_change(vault, message, saved, commit)
-    applied[ulid] = {**entry, "before": before, "after": after, "commit": sha, "outcome": "accepted",
-                     "at": di._stamp(when)}  # fmt: skip
-    di.save_state(vault, state)
+        raise RepoSyncError("unknown_item", f"refused: [#{tag}] isn't in {rel}")
+
+    def run() -> None:
+        add_comment(comment=body["args"]["comment"], by_id=tag, author=f"delegate-{delegate}",
+                    date=dt.date.fromisoformat(body["date"]), data_dir=vault)  # fmt: skip
+
+    change = _run_on_task(ctx, rel, tag, run, "the comment")
+    entry = {"op": body["op"], "tag": tag, "date": body["date"], "before": before,
+             "after": change.lines, "outcome": "accepted"}  # fmt: skip
+    subject = f"inbox: add-comment [#{tag}] from delegate-{delegate} ({ulid}), accepted by the owner"
+    sha = ctx.write(proposal, subject, "comment", rel, change.wrote[vault / rel] or b"", entry, change=change)
     return Decision(delegate=delegate, ulid=ulid, outcome="accepted", commit=sha,
-                    notes=[f"Undo it with: scoutctl inbox revert {ulid}"])  # fmt: skip
+                    notes=[f"Undo it with: scoutctl inbox review undo {ulid}"])  # fmt: skip
+
+
+_OP_REFUSALS = {
+    "stale": "only an op for today's file can be applied; reject it",
+    "no_mirror": "the delegate has no mirror, so it can't have seen the task",
+    "unknown_item": "the task isn't there, or isn't visible to the delegate",
+    "dirty": "today's file has edits not committed yet; commit them, then accept again",
+}
+
+
+def _accept_op(ctx: Accepting, proposal: dp.Proposal, dir_fd: int) -> Decision:
+    """Apply an op a daily or burst limit kept back, now, for the owner: apply's own checks but the limits, one
+    commit. Recorded ``applied`` ``by: owner``, so apply never retries it and it doesn't count toward the cap."""
+    vault, body = ctx.vault, proposal.body
+    delegate, ulid, op, tag = proposal.delegate, proposal.id, body["op"], body["tag"]
+    applied = ctx.state.applied[delegate]
+    decided = da._decide(vault, dir_fd, f"{ulid}.json", ulid, ctx.state.taken[delegate], applied, ctx.mirror(delegate),
+                         {}, ctx.when, delegate, by_owner=True)  # fmt: skip
+    assert decided is not None  # only an observation or a note edit has nothing to decide
+    outcome, entry = decided
+    base = {"op": op, "tag": tag, "date": body["date"], "by": "owner"}
+    if outcome == "no_op":
+        extra = {"batch": ctx.batch} if ctx.batch is not None else {}
+        applied[ulid] = {**base, **extra, "landing": "op", "outcome": "no_op", "at": di._stamp(ctx.when)}
+        di.save_state(vault, ctx.state)
+        return Decision(delegate=delegate, ulid=ulid, outcome="no_op", notes=["The task is that way already."])
+    if outcome != "applying":
+        why = _OP_REFUSALS.get(outcome, "its dates are out of range" if outcome == "refused" else outcome)
+        raise RepoSyncError(outcome, f"refused: {op} [#{tag}] can't be applied: {why}")
+    rel = da._daily_rel(body["date"])
+    change = _run_on_task(ctx, rel, tag, lambda: da._run_op(vault, body), op)
+    subject = f"inbox: {op} [#{tag}] from delegate-{delegate} ({ulid}), applied by the owner"
+    done = {**base, "before": entry["before"], "after": change.lines, "outcome": "applied"}
+    sha = ctx.write(proposal, subject, "op", rel, change.wrote[vault / rel] or b"", done, change=change)
+    da._event(vault, {"ulid": ulid, "op": op, "tag": tag, "date": body["date"], "commit": sha}, delegate)
+    return Decision(delegate=delegate, ulid=ulid, outcome="applied", commit=sha,
+                    notes=[f"Undo it with: scoutctl inbox review undo {ulid}"])  # fmt: skip
 
 
 def _refuse(why: str, rel: str) -> RepoSyncError:
@@ -802,18 +1000,21 @@ def shown_to(vault: Path, delegate: str, rel: str) -> str | None:
     return None if redacted is None else redacted[0]
 
 
-def _accept_note_edit(
-    vault: Path,
-    proposal: dp.Proposal,
-    when: dt.datetime,
-    commit: da.Committer,
-    state: di.InboxState,
-    applied: dict[str, dict[str, Any]],
-) -> Decision:
+@dataclass
+class EditPlan:
+    """What accepting a note edit would write, and who reads the note."""
+
+    before: str
+    after: str
+    readers: list[str]
+
+
+def plan_note_edit(vault: Path, proposal: dp.Proposal, seen: da._Seen) -> EditPlan:
+    """The note as accepting ``proposal`` would write it, or refuse: every check, nothing written."""
     from scout.kb.privacy import classifier_block, note_facts
 
     body = proposal.body
-    delegate, ulid, rel, edits = proposal.delegate, proposal.id, body["path"], body["edits"]
+    delegate, rel, edits = proposal.delegate, body["path"], body["edits"]
     if not da._plain(vault, rel):
         raise _refuse("the note isn't a plain file in the vault", rel)
     if not da._clean(vault, rel):
@@ -823,7 +1024,6 @@ def _accept_note_edit(
         text = data.decode("utf-8")
     except UnicodeDecodeError as e:
         raise _refuse("the note isn't UTF-8 text", rel) from e
-    seen = da._Seen(vault, delegate)
     mirrored = [p.stdout for c in seen.commits if (p := git(vault, "show", f"{c}:{rel}", check=False)).returncode == 0]
     if not mirrored:
         raise _refuse(f"{delegate}'s mirror never showed this note", rel)
@@ -850,18 +1050,25 @@ def _accept_note_edit(
     readers = edit_audience(vault, delegate, rel, text)
     if edit_audience(vault, delegate, rel, after) != readers:  # pragma: no cover - the label is unchanged
         raise _refuse("the edit would change who reads the note", rel)
-    new = after.encode("utf-8")
-    saved = da._snapshot(vault, [rel])
-    da._write_bytes(vault / rel, new)
-    message = f"inbox: note edit to {rel} from delegate-{delegate} ({ulid}), accepted by the owner"
-    sha = da._commit_change(vault, message, saved, commit)
-    applied[ulid] = {"kind": "note_edit", "path": rel, "before_sha256": _sha(data), "sha256": _sha(new),
-                     "commit": sha, "outcome": "accepted", "at": di._stamp(when)}  # fmt: skip
-    di.save_state(vault, state)
-    undo = f"Undo it with: scoutctl inbox revert {ulid} (while the note is unchanged since)"
+    return EditPlan(before=text, after=after, readers=readers)
+
+
+def _accept_note_edit(ctx: Accepting, proposal: dp.Proposal, previewed: str | None) -> Decision:
+    delegate, ulid, rel = proposal.delegate, proposal.id, proposal.body["path"]
+    plan = plan_note_edit(ctx.vault, proposal, ctx.mirror(delegate))
+    new = plan.after.encode("utf-8")
+    if previewed is not None and not hmac.compare_digest(_sha(new), previewed):
+        raise RepoSyncError(
+            "note_changed", f"refused: {rel} changed since the preview; look at it again (scoutctl inbox review show)"
+        )
+    entry = {"kind": "note_edit", "path": rel, "before_sha256": _sha(plan.before.encode("utf-8")), "sha256": _sha(new),
+             "outcome": "accepted"}  # fmt: skip
+    subject = f"inbox: note edit to {rel} from delegate-{delegate} ({ulid}), accepted by the owner"
+    sha = ctx.write(proposal, subject, "edit", rel, new, entry)
+    undo = f"Undo it with: scoutctl inbox review undo {ulid} (while the note is unchanged since)"
     return Decision(delegate=delegate, ulid=ulid, outcome="accepted", commit=sha, note=rel,
-                    notes=[f"Who reads the note: {readers_text(readers)}; no one else (it isn't shared)", undo],
-                    audience=readers)  # fmt: skip
+                    notes=[f"Who reads the note: {readers_text(plan.readers)}; no one else (it isn't shared)", undo],
+                    audience=plan.readers)  # fmt: skip
 
 
 def readers_text(readers: Sequence[str] | None) -> str:
@@ -877,28 +1084,50 @@ def reject(vault: Path, ulid: str, *, now: dt.datetime | None = None, env: Mappi
     if not dp.ULID_RE.match(ulid):
         raise RepoSyncError("bad_arguments", "refused: inbox review reject takes a proposal's ULID")
     vault = vault.resolve()
-    when = now or dt.datetime.now(dt.UTC)
-    with di.locked(vault):
-        state = di.load_state(vault)
-        delegate = _owner_of(state, ulid)
-        applied = state.applied.setdefault(delegate, {})
-        with _copies(vault, delegate) as dir_fd:
-            proposal = _verified(dir_fd, delegate, ulid, state.taken[delegate]) if dir_fd is not None else None
-            if proposal is None or dir_fd is None or _status(proposal, applied.get(ulid), when) is None:
-                raise RepoSyncError("not_reviewable", f"refused: {ulid} doesn't wait for review")
-            if proposal.kind == "observation":
-                entry: dict[str, Any] = {"kind": proposal.kind}
-            elif proposal.kind == "note_edit":
-                entry = {"kind": proposal.kind, "path": proposal.body["path"]}
-            elif proposal.kind == "document":
-                entry = {"kind": proposal.kind, "document": proposal.body["document"],
-                         "revision": proposal.body["revision"]}  # fmt: skip
-            else:
-                entry = {"op": proposal.body["op"], "tag": proposal.body["tag"], "date": proposal.body["date"]}
-            applied[ulid] = {**entry, "outcome": "rejected", "at": di._stamp(when)}
-            di.save_state(vault, state)
-            _remove_copy(dir_fd, ulid)
+    with rejecting(vault, now or dt.datetime.now(dt.UTC)) as ctx:
+        return reject_one(ctx, ulid)
+
+
+@contextlib.contextmanager
+def rejecting(vault: Path, when: dt.datetime) -> Iterator[Accepting]:
+    """The state and records to reject from. Rejecting writes nothing in the vault, so it needs the inbox lock alone,
+    unless a crash left an accept unsettled: that is settled first, under the session lock too."""
+    settle = bool(records_mod.load(vault).intents)
+    with da._session(vault, "inbox review reject") if settle else contextlib.nullcontext(), di.locked(vault):
+        state, records = di.load_state(vault), records_mod.load(vault)
+        if records.intents and not settle:  # pragma: no cover - a crash in the moment between the two reads
+            raise RepoSyncError("busy", "refused: an accept was interrupted just now; try again")
+        if settle:
+            records_mod.reconcile(vault, state, records, when)
+        yield Accepting(vault, when, da._default_commit, state, records)
+
+
+def reject_one(ctx: Accepting, ulid: str) -> Decision:
+    """:func:`reject`'s work, for one item."""
+    delegate = _owner_of(ctx.state, ulid)
+    applied = ctx.state.applied.setdefault(delegate, {})
+    with _copies(ctx.vault, delegate) as dir_fd:
+        proposal = _verified(dir_fd, delegate, ulid, ctx.state.taken[delegate]) if dir_fd is not None else None
+        if proposal is None or dir_fd is None or _status(proposal, applied.get(ulid), ctx.when) is None:
+            raise RepoSyncError("not_reviewable", f"refused: {ulid} doesn't wait for review")
+        entry = {**what(proposal), "outcome": "rejected", "at": di._stamp(ctx.when)}
+        if ctx.batch is not None:
+            entry["batch"] = ctx.batch
+        applied[ulid] = entry
+        di.save_state(ctx.vault, ctx.state)
+        _remove_copy(dir_fd, ulid)
     return Decision(delegate=delegate, ulid=ulid, outcome="rejected")
+
+
+def what(proposal: dp.Proposal) -> dict[str, Any]:
+    """What a decision that writes nothing records of the proposal: its kind and address, never its text."""
+    if proposal.kind == "observation":
+        return {"kind": proposal.kind}
+    if proposal.kind == "note_edit":
+        return {"kind": proposal.kind, "path": proposal.body["path"]}
+    if proposal.kind == "document":
+        return {"kind": proposal.kind, "document": proposal.body["document"], "revision": proposal.body["revision"]}
+    return {"op": proposal.body["op"], "tag": proposal.body["tag"], "date": proposal.body["date"]}
 
 
 # ----- promote ---------------------------------------------------------------------------------
@@ -1240,10 +1469,17 @@ def accepted(vault: Path, *, delegate: str | None = None, env: Mapping[str, str]
 
 
 def revert_observation(
-    vault: Path, delegate: str, ulid: str, entry: dict[str, Any], state: di.InboxState, commit: da.Committer
+    vault: Path,
+    delegate: str,
+    ulid: str,
+    entry: dict[str, Any],
+    state: di.InboxState,
+    commit: da.Committer,
+    *,
+    dry: bool = False,
 ) -> None:
     """``inbox revert`` of an accepted observation: remove its note in a commit, only while unchanged and not
-    promoted. The caller holds the session and inbox locks."""
+    promoted. The caller holds the session and inbox locks. ``dry``: every check, and nothing written."""
     if entry.get("promoted"):
         raise RepoSyncError("revert_conflict", f"refused: {ulid} is promoted; unpromote it first")
     rel = str(entry["note"])
@@ -1256,6 +1492,8 @@ def revert_observation(
             "revert_conflict",
             f"refused: {rel} changed since it was accepted, so revert leaves it alone; remove it by hand. {EDITED}",
         )
+    if dry:
+        return
     saved = da._snapshot(vault, [rel])
     (vault / rel).unlink()
     sha = da._commit_change(vault, f"inbox: revert delegate-{delegate}'s observation ({ulid})", saved, commit)
@@ -1265,10 +1503,17 @@ def revert_observation(
 
 
 def revert_note_edit(
-    vault: Path, delegate: str, ulid: str, entry: dict[str, Any], state: di.InboxState, commit: da.Committer
+    vault: Path,
+    delegate: str,
+    ulid: str,
+    entry: dict[str, Any],
+    state: di.InboxState,
+    commit: da.Committer,
+    *,
+    dry: bool = False,
 ) -> None:
     """``inbox revert`` of an accepted note edit: put the note back as it was before, in a commit, only while it
-    is unchanged since. The caller holds the session and inbox locks."""
+    is unchanged since. The caller holds the session and inbox locks. ``dry``: every check, and nothing written."""
     rel, done = str(entry.get("path")), entry.get("commit")
     if not isinstance(done, str) or not dp.NOTE_PATH_RE.match(rel) or not da._plain(vault, rel):
         raise RepoSyncError("revert_conflict", f"refused: {rel} isn't a plain file any more; left alone")
@@ -1282,6 +1527,8 @@ def revert_note_edit(
     before = shown_before.stdout.encode("utf-8")
     if shown_before.returncode != 0 or not hmac.compare_digest(_sha(before), str(entry.get("before_sha256"))):
         raise RepoSyncError("revert_conflict", f"refused: the note as it was before {ulid} can't be found")
+    if dry:
+        return
     saved = da._snapshot(vault, [rel])
     da._write_bytes(vault / rel, before)
     sha = da._commit_change(vault, f"inbox: revert delegate-{delegate}'s note edit to {rel} ({ulid})", saved, commit)
@@ -1341,6 +1588,16 @@ def _about_title(vault: Path, entry: Mapping[str, Any], delegate: str, ulid: str
         return 0
     title = fm.get("title")
     return int(isinstance(title, str) and title not in (f"Observation {ulid}", f"Observation from {delegate}"))
+
+
+def quoted_text(vault: Path, entry: Mapping[str, Any]) -> str | None:
+    """An accepted observation's text as its note quotes it now, or None when the note can't be read."""
+    rel = str(entry.get("note"))
+    data = da._read_plain(vault, rel) if rel.startswith(FROM_AGENTS) else None
+    if data is None:
+        return None
+    lines = data.decode("utf-8", "replace").split("\n")
+    return "\n".join(line[1:].removeprefix(" ") for line in lines if line.startswith(">"))
 
 
 def _observation_text(vault: Path, entry: Mapping[str, Any]) -> str | None:

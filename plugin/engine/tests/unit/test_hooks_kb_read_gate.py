@@ -815,6 +815,7 @@ def test_the_telegram_wrap_is_allowed_through_the_real_cli(vault):
     [
         "scoutctl delegate link duet --remote /tmp/m.git --confirm-account-unshared",
         "scripts/scoutctl delegate key duet --rotate",
+        "scoutctl delegate inbox duet --expire-after 1d",
         "~/scout-plugin/plugin/engine/bin/scoutctl delegate trust-state --confirm duet",
         "python3 -P -m scout delegate unlink duet",
         "bash -c 'scoutctl delegate unlink duet'",
@@ -991,6 +992,12 @@ def test_the_prefilter_takes_any_space_before_an_inbox_command(vault: Path) -> N
     [
         "scoutctl inbox review",
         "scoutctl inbox review accept 01JD5Z0000000000000000ABCD",
+        "scoutctl inbox review accept --all --preview",
+        "scoutctl inbox review --digest",
+        "scoutctl inbox review show 01JD5Z0000000000000000ABCD",
+        "scoutctl inbox review batches",
+        "scoutctl inbox review undo --batch 01JD5Z0000000000000000ABCD",
+        "scoutctl delegate inbox grok-personal --expire-after 30d",
         "scoutctl inbox review research",
         f"scoutctl inbox review research-accept {'a' * 32} --confirm {'a' * 32}",
         f"scoutctl inbox review research-reject {'a' * 32}",
