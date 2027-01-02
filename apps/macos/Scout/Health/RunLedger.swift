@@ -92,6 +92,10 @@ nonisolated struct RunLedgerEntry: Equatable, Sendable, Decodable, Identifiable 
     let outcome: String
     /// Why: ok, a failure class (timeout, rate_limited, …) or a skip's cause.
     let failureClass: String?
+    /// Why the budget check skipped the run (skipped_budget only): cost_cap (the owner's budget),
+    /// token_cap (an agent's daily usage cap), or a limit that lifts by itself (usage_limit,
+    /// rate_limit, recent_failure); nil for older runners and engines.
+    let skipReason: String?
     /// When a usage limit lifts (rate_limited only).
     let resetsAt: Date?
     /// enforced | unavailable | off | conflict | failed; nil for older runners.
@@ -113,20 +117,23 @@ nonisolated struct RunLedgerEntry: Equatable, Sendable, Decodable, Identifiable 
         case slot, mode, runner, trigger, outcome, sandbox, integrity, model, log
         case startedAt = "started_at", finishedAt = "finished_at", durationSeconds = "duration_s"
         case awakeSeconds = "awake_s", exitCode = "exit_code", failureClass = "failure_class"
+        case skipReason = "skip_reason"
         case resetsAt = "resets_at", sandboxSource = "sandbox_source", agentRuntime = "agent_runtime"
         case commitsInWindow = "commits_in_window", newestCommit = "newest_commit"
     }
 
     init(slot: String, mode: String = "scout", runner: String? = "scout", trigger: String? = "schedule",
          startedAt: Date, finishedAt: Date, durationSeconds: Int? = nil, awakeSeconds: Int? = nil,
-         exitCode: Int = 0, outcome: String, failureClass: String? = "ok", resetsAt: Date? = nil,
+         exitCode: Int = 0, outcome: String, failureClass: String? = "ok",
+         skipReason: String? = nil, resetsAt: Date? = nil,
          sandbox: String? = nil, sandboxSource: String? = nil, integrity: String? = nil,
          agentRuntime: String? = nil, model: String? = nil, log: String? = nil,
          commitsInWindow: Int? = nil, newestCommit: String? = nil) {
         self.slot = slot; self.mode = mode; self.runner = runner; self.trigger = trigger
         self.startedAt = startedAt; self.finishedAt = finishedAt
         self.durationSeconds = durationSeconds; self.awakeSeconds = awakeSeconds; self.exitCode = exitCode
-        self.outcome = outcome; self.failureClass = failureClass; self.resetsAt = resetsAt
+        self.outcome = outcome; self.failureClass = failureClass; self.skipReason = skipReason
+        self.resetsAt = resetsAt
         self.sandbox = sandbox; self.sandboxSource = sandboxSource; self.integrity = integrity
         self.agentRuntime = agentRuntime; self.model = model; self.log = log
         self.commitsInWindow = commitsInWindow; self.newestCommit = newestCommit
@@ -152,6 +159,7 @@ nonisolated struct RunLedgerEntry: Equatable, Sendable, Decodable, Identifiable 
         exitCode = try c.decode(Int.self, forKey: .exitCode)
         outcome = try c.decode(String.self, forKey: .outcome)
         failureClass = try c.decodeIfPresent(String.self, forKey: .failureClass)
+        skipReason = try c.decodeIfPresent(String.self, forKey: .skipReason)
         resetsAt = RunLedgerTime.parse(try c.decodeIfPresent(String.self, forKey: .resetsAt))
         sandbox = try c.decodeIfPresent(String.self, forKey: .sandbox)
         sandboxSource = try c.decodeIfPresent(String.self, forKey: .sandboxSource)
@@ -187,6 +195,10 @@ nonisolated struct RunLedgerEntry: Equatable, Sendable, Decodable, Identifiable 
     }
 
     var isSkip: Bool { outcome.hasPrefix("skipped_") || outcome == "queued" }
+
+    /// Skipped because the runs had spent the owner's own budget: the one budget skip that raising
+    /// the budget answers. The others wait for a limit to lift, or are an agent's usage cap.
+    var isOverBudgetSkip: Bool { outcome == "skipped_budget" && skipReason == "cost_cap" }
 
     /// Worth the owner's attention: failed, skipped for safety, ran without
     /// write protection, or had a protected file put back.

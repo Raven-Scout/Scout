@@ -102,6 +102,18 @@ struct ScoutUsageSummaryTests {
         #expect((week.runs, week.runsWithTokens, week.pricedRuns) == (4, 3, 3))
         #expect(week.costUSD == 4.85)
         #expect(week.costKind == .partial)
+
+        // The budget check's own decision: the last run fills the 5-hour window of a $6 budget.
+        #expect(summary.gate == UsageGate(dailyUSD: 6, windowHours: 5, spentUSD: 1.1, skipAtUSD: 1, over: true,
+                                          raiseToUSD: 10))
+    }
+
+    @Test func aSummaryFromAnEngineWithoutTheGateStillDecodes() throws {
+        var json = try #require(JSONSerialization.jsonObject(with: try fixtureData()) as? [String: Any])
+        json["gate"] = nil
+        let summary = try ScoutUsageService.decode(try JSONSerialization.data(withJSONObject: json))
+        #expect(summary.gate == nil)
+        #expect(summary.today.costUSD == 3.35)
     }
 
     @Test func theCardLabelsSayWhatIsCounted() throws {

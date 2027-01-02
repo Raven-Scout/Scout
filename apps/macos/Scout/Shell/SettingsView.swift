@@ -223,6 +223,7 @@ struct SettingsView: View {
             BudgetSettingsSection()
                 .environmentObject(appState.budgetSettingsService)
         }
+        .id(SettingsAnchor.budget)
 
         section(label: "Model") {
             ModelSettingsSection()
