@@ -307,10 +307,10 @@ def test_new_kinds_surfaces_and_why_types_are_known():
     from scout.changes.models import OWNER_KINDS, REF_REQUIRED, RUN_KINDS, SURFACES, WHY_TYPES
 
     assert {"recurrence", "owner-away", "red-carried", "dm-sent"} <= RUN_KINDS
-    assert "verdict-wrong" in OWNER_KINDS
+    assert {"verdict-wrong", "item-feedback"} <= OWNER_KINDS
     assert {"mistake-audit", "calendar"} <= SURFACES
     assert "verdict" in WHY_TYPES
-    assert REF_REQUIRED == RUN_KINDS | {"approval", "verdict-wrong"}
+    assert REF_REQUIRED == RUN_KINDS | {"approval", "verdict-wrong", "item-feedback"}
     Signal.from_row({"ts": NOW.isoformat(), "kind": "owner-away", "surface": "calendar", "ref": "2026-11-17"})
 
 

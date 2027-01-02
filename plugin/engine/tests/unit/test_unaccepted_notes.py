@@ -1060,6 +1060,7 @@ REVIEWED = {
     "cli.py::kb_label.body": "who may ask a hook's question; its answer says a note is unaccepted, never its text",
     "cli.py::kb_shares.body": "who gets the list; list_shares leaves out what the reader can't see",
     "cli.py::_register_bootstrap.cli_bootstrap_privacy_migrate": "who gets the report; hidden notes are dropped",
+    "cli.py::cli_feedback_list": "who gets the owner's marks on briefing items; an agent gets none of them",
     "hooks/kb_read_gate.py::_decide_bash.git_read": "which git searches a reader may run at all",
     "hooks/kb_read_gate.py::decide": "whether a reader may open notes with Read at all",
     "hooks/kb_pre_filter.py::score": "who gets a ranking; an agent's folder is never ranked",

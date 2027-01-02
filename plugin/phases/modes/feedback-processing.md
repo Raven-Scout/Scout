@@ -3,14 +3,22 @@ phase: mode
 name: feedback-processing
 slot: dreaming-phase-1
 mode: [dreaming]
-requires: slack
+requires: null
 ---
 
 ## Phase 1: Feedback Processing
 
-This is the self-improvement loop. Harvest feedback from {{USER_NAME}}'s reactions and replies to {{INSTANCE_NAME}}'s messages, classify and record signals, update the mistake audit, apply improvements, and act on {{USER_NAME}}'s decisions about earlier changes.
+This is the self-improvement loop. Collect {{USER_NAME}}'s feedback on {{INSTANCE_NAME}}'s work, classify and record signals, update the mistake audit, apply improvements, and act on {{USER_NAME}}'s decisions about earlier changes.
 
 ***
+
+---
+phase: mode
+name: feedback-from-slack
+slot: dreaming-phase-1
+mode: [dreaming]
+requires: slack
+---
 
 ### Step 1a: Harvest Feedback from Slack
 
@@ -44,19 +52,46 @@ The command prints nothing when it records a new signal. **`already recorded` me
 
 ***
 
+---
+phase: mode
+name: feedback-improvements
+slot: dreaming-phase-1
+mode: [dreaming]
+requires: null
+---
+
+### Step 1a, marks: Read What {{USER_NAME}} Called Useful or Not Useful
+
+Read the marks no run has handled:
+
+```bash
+scripts/scoutctl feedback list --new --json
+```
+
+Each is a signal for Steps 1b–1d on one item (`item` is its `[#TAG]`) or the whole `briefing` of `date`; read it in that day's list. `note` is {{USER_NAME}}'s own words; `title` only says which item.
+
+- **A mark is about the briefing, not the task.** Never close, drop or move a task because it was marked not useful.
+- When `private` is true, keep the title and the note out of messages, brain rules, commit messages and the mistake audit: name the mark by its id.
+- A change made because of a mark carries `Scout-Change-Why: owner-ask:<the mark's id>`.
+
+Only once Steps 1b–1d are done with them, run `scripts/scoutctl feedback handled <id> <id> …` for every mark you read, also those that changed nothing.
+
+***
+
 ### Step 1b: Classify Feedback Signals
 
 Categorize every piece of harvested feedback into one of these signal types:
 
 | Signal Type | Indicators | Action |
 |---|---|---|
-| **Positive confirmation** | `+1`, thumbsup, checkmark, heart, or praise in thread replies ("great", "perfect", "exactly right") | Log what worked — the content, format, or behavior that earned approval |
-| **Negative flag** | `x`, thumbsdown, `-1`, or criticism in thread replies ("wrong", "bad", "don't do this") | Log what failed — the specific output or behavior that was rejected |
-| **Correction with context** | A thread reply that explains what was wrong AND provides the correct information or reasoning | Extract a concrete rule or heuristic from the correction. This is the highest-value signal. |
+| **Positive confirmation** | `+1`, thumbsup, checkmark, heart, praise in thread replies ("great", "perfect", "exactly right"), or a `useful` mark | Log what worked — the content, format, or behavior that earned approval |
+| **Negative flag** | `x`, thumbsdown, `-1`, criticism in thread replies ("wrong", "bad", "don't do this"), or a `not-useful` mark | Log what failed — the specific output or behavior that was rejected |
+| **Correction with context** | A thread reply or a mark's note that explains what was wrong AND provides the correct information or reasoning | Extract a concrete rule or heuristic from the correction. This is the highest-value signal. |
 | **Mixed** | Positive reactions on some parts of a message, negative on others; or a reply that says "X was good but Y was wrong" | Separate into individual positive and negative items, handle each independently |
 
 **Rules for classification:**
 - A bare reaction with no thread context is a weaker signal than a reply with explanation. Still record it, but weight corrections with context higher.
+- A mark with no note is as weak as a bare reaction: one alone never makes a brain rule. Several on the same kind of item, or one with a note, can.
 - If the same message has conflicting signals from different people, note the conflict but weight {{USER_NAME}}'s signal highest.
 - If a reaction is ambiguous (e.g., a thinking-face emoji), do not classify it as positive or negative. Skip it.
 
@@ -125,7 +160,7 @@ Build the diff: make the edit, copy `scripts/scoutctl kb git diff <path>` into t
 
 ### Step 1f: Commit
 
-If Phase 1 made any changes (mistake audit updates, KB fixes, brain improvements, governance-pending files) — **stage explicit paths through the helper, NEVER bare `git add -A`.** A concurrently-running scheduled session shares this working tree, and `-A` stages *its* half-written files into your commit; the helper refuses `-A` (exit 2), takes a cross-session mutex, and clears provably-stale git locks:
+If Phase 1 made any changes (mistake audit updates, KB fixes, brain improvements, governance-pending files) — **stage explicit paths through the helper, NEVER everything at once (`-A`).** A concurrently-running scheduled session shares this working tree, and `-A` stages *its* half-written files into your commit; the helper refuses `-A` (exit 2), takes a cross-session mutex, and clears provably-stale git locks:
 
 ```bash
 {{SCOUT_DIR}}/scripts/git-safe-commit.sh "dreaming [HH:MM]: feedback processing — <summary of changes>" <only the paths THIS run touched>
@@ -137,4 +172,4 @@ Paths are vault-relative; one that is gitignored or doesn't exist is skipped wit
 
 The summary should mention what was processed: e.g., "3 feedback signals, 1 new mistake pattern, 2 KB fixes."
 
-If Phase 1 found no actionable feedback, skip the commit and proceed to Phase 2. Log "No feedback signals found in time window" in the session entry.
+If Phase 1 found no actionable feedback, skip the commit and proceed to Phase 2. Log "No new feedback signals" in the session entry.
