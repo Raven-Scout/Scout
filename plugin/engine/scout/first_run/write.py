@@ -27,6 +27,7 @@ from pathlib import Path, PurePosixPath
 from scout.first_run.claude import Briefing, Entry, _sanitize
 from scout.first_run.model import TRY_MARKER, Item, SourceReport
 from scout.ids import new_short_prefix
+from scout.kb.word_forms import fold
 from scout.safe_write import atomic_write_text
 
 MARKER = TRY_MARKER
@@ -200,7 +201,7 @@ def _slug_map(names: set[str], recorded: dict[str, str] | None = None, taken: se
     used = set(recorded.values()) | (taken or set())
     out = {name: recorded[name] for name in names if name in recorded}
     for name in sorted(names - out.keys()):
-        base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "misc"
+        base = re.sub(r"[^a-z0-9]+", "-", fold(name)).strip("-") or "misc"
         slug, n = base, 2
         while slug in used or slug in RESERVED_SLUGS:
             slug, n = f"{base}-{n}", n + 1
@@ -236,6 +237,7 @@ def render_daily(
     tz_label: str,
     tags: Iterator[str],
     slugs: dict[str, str] | None = None,
+    setup_next: bool = False,
 ) -> str:
     """Today's action-items file. Every section heading is written, empty or not (the layout check wants them)."""
     slugs = slugs or _slug_map({i.project for i in items_by_id.values()})
@@ -253,7 +255,11 @@ def render_daily(
         "",
         f"- **{now_local.strftime('%Y-%m-%d %H:%M')} {tz_label}** (first look) — "
         f"{len(items_by_id)} items from your computer. "
-        "Connectors: none yet — run scoutctl setup to connect calendar, email, Slack and tickets.",
+        + (
+            "No connector was read; Scout's runs read the ones you picked in setup."
+            if setup_next
+            else "Connectors: none yet — run scoutctl setup to connect calendar, email, Slack and tickets."
+        ),
         "",
     ]
     return "\n".join(out)
@@ -444,8 +450,9 @@ def write_vault(
     now: datetime,
     tz: tzinfo,
     engine_version: str,
+    setup_next: bool = False,
 ) -> WriteResult:
-    """Write or refresh the seed folder.
+    """Write or refresh the seed folder. ``setup_next``: the Mac app's setup finishes it, so don't say to run setup.
 
     A local briefing never replaces one Claude wrote earlier the same day: then the folder is left as it is.
 
@@ -497,6 +504,7 @@ def write_vault(
             tz_label=tz_label,
             tags=_item_tags(),
             slugs=slugs,
+            setup_next=setup_next,
         ),
         PROJECTS_INDEX: _render_index(summary_of),
     }

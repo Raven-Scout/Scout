@@ -1,0 +1,128 @@
+name: windows-check
+
+# Scout has no Windows version. This checks, on GitHub's Windows machines, that installing the plugin there does no
+# harm, and that the engine runs in WSL 2 as docs/windows-wsl.md says. See scripts/e2e/windows/README.md.
+# Not a gate: neither a required check nor in release.sh's REQUIRED_CI.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/windows-check.yml"
+      - "scripts/e2e/windows/**"
+      - "plugin/hooks/hooks.json"
+      - "docs/windows-wsl.md"
+      - "plugin/engine/scout/linux_host.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-check-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CLAUDE_CODE_VERSION: "2.1.358"
+
+jobs:
+  plugin-on-windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Claude Code
+        # A pinned version of the tool under test, not a dependency: a lockfile would add nothing.
+        run: npm install -g "@anthropic-ai/claude-code@$env:CLAUDE_CODE_VERSION" # zizmor: ignore[adhoc-packages]
+      - name: The installer refuses Git Bash
+        shell: bash
+        run: |
+          if out="$(bash install.sh --check 2>&1)"; then echo "FAIL: it went on"; exit 1; fi
+          echo "$out"
+          grep -q 'WSL 2' <<<"$out"
+      - name: With Git for Windows
+        run: python scripts/e2e/windows/native.py plugin
+      - name: Without Git for Windows
+        if: ${{ !cancelled() }}
+        run: |
+          $git = "C:\Program Files\Git"
+          Rename-Item $git "Git-away"
+          $env:PATH = ($env:PATH -split ";" | Where-Object { $_ -notmatch "\\Git\\|msys|mingw" }) -join ";"
+          try {
+            python scripts/e2e/windows/native.py plugin --expect-blocked
+            $control = $LASTEXITCODE
+            python scripts/e2e/windows/native.py plugin
+            $fixed = $LASTEXITCODE
+          } finally { Rename-Item "C:\Program Files\Git-away" "Git" }
+          if ($control -ne 0) { Write-Output "::warning::Without onFailure the calls weren't blocked: is it still needed?" }
+          exit $fixed
+
+  wsl:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # From https://releases.ubuntu.com/noble/SHA256SUMS
+      ROOTFS: https://releases.ubuntu.com/noble/ubuntu-24.04.5-wsl-amd64.wsl
+      ROOTFS_SHA256: bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Import Ubuntu
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          wsl --version
+          curl.exe -fsSL --retry 3 -o ubuntu.wsl $env:ROOTFS
+          if ((Get-FileHash ubuntu.wsl).Hash -ne $env:ROOTFS_SHA256) { throw "wrong checksum" }
+          wsl --import Scout C:\wsl-scout ubuntu.wsl --version 2
+          $repo = (wsl -d Scout -u root --exec wslpath -a "$PWD".Replace("\", "/")).Trim()
+          "REPO=$repo" >> $env:GITHUB_ENV
+          # Git for Windows may have checked the scripts out with Windows line ends.
+          wsl -d Scout -u root --exec sed -i "s/\r$//" "$repo/scripts/e2e/windows/wsl.sh"
+          wsl -d Scout -u root --exec bash "$repo/scripts/e2e/windows/wsl.sh" root $repo
+          wsl --terminate Scout
+      - name: Install Scout
+        run: wsl -d Scout --exec bash "$env:REPO/scripts/e2e/windows/wsl.sh" install $env:REPO
+      - name: What a run can reach of Windows
+        run: wsl -d Scout --exec bash "$env:REPO/scripts/e2e/windows/wsl.sh" view $env:REPO
+      - name: Does cron go on once every window is closed
+        run: |
+          $sh = "$env:REPO/scripts/e2e/windows/wsl.sh"
+          wsl --terminate Scout
+          wsl -d Scout --exec true
+          Start-Sleep 240
+          Write-Output "4 minutes with nothing keeping WSL open: $(wsl --list --running --quiet)"
+          wsl -d Scout --exec bash $sh minutes $env:REPO
+          # As the guide's scout-wsl.vbs starts it.
+          Start-Process -WindowStyle Hidden wsl.exe -ArgumentList "-d Scout --exec sleep infinity"
+          $before = [int](wsl -d Scout --exec sh -c 'wc -l < ~/minutes')
+          Start-Sleep 390
+          wsl -d Scout --exec bash $sh minutes $env:REPO
+          $after = [int](wsl -d Scout --exec sh -c 'wc -l < ~/minutes')
+          Write-Output "with the guide's keep-awake program: $($after - $before) of 6 minutes"
+          if ($after - $before -lt 5) { exit 1 }
+      - name: The guide's wsl.conf closes the doors to Windows
+        run: |
+          # Kept in the Linux disk, since the drives go: with /mnt/c hidden, a program copied in must not start either.
+          wsl -d Scout --exec cp /mnt/c/Windows/System32/cmd.exe /home/alex/probe.exe
+          wsl -d Scout --exec chmod +x /home/alex/probe.exe
+          wsl -d Scout --exec /home/alex/probe.exe /c ver
+          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: it doesn't start before either, so this proves nothing"; exit 1 }
+          $conf = "[boot]\nsystemd=true\n[user]\ndefault=alex\n[interop]\nenabled=false\nappendWindowsPath=false\n[automount]\nenabled=false\n"
+          wsl -d Scout -u root --exec sh -c "printf '$conf' > /etc/wsl.conf"
+          wsl --shutdown
+          Start-Sleep 10
+          $failed = 0
+          wsl -d Scout --exec test -e /mnt/c/Windows
+          if ($LASTEXITCODE -eq 0) { Write-Output "FAIL: the Windows drive is still there"; $failed = 1 }
+          wsl -d Scout --exec /home/alex/probe.exe /c ver
+          if ($LASTEXITCODE -eq 0) { Write-Output "FAIL: a Windows program still starts"; $failed = 1 }
+          wsl -d Scout --exec systemctl is-active cron
+          if ($LASTEXITCODE -ne 0) { Write-Output "FAIL: cron doesn't run with these settings"; $failed = 1 }
+          exit $failed

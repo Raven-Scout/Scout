@@ -160,6 +160,14 @@ EOF
 }
 
 # --- preconditions ---
+# Git Bash, MSYS2 or Cygwin: bash on Windows itself. Stop before the plugin is installed: the engine can't
+# run there, and the plugin's hooks would then run in every Claude Code session on that computer.
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    fail "Scout doesn't run on Windows itself. It can run in WSL 2, Windows' Linux environment.
+       Open your WSL terminal and run this installer there. How to set it up:
+       https://github.com/Raven-Scout/Scout/blob/main/docs/windows-wsl.md" ;;
+esac
 # On a fresh Mac, /usr/bin/git and /usr/bin/python3 exist but are stubs that pop
 # the Command Line Tools installer when first run — so `command -v git` passes and
 # the dialog would interrupt us mid-install. Check the real thing up front.

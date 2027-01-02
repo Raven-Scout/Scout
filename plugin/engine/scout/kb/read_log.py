@@ -13,6 +13,10 @@ marks an owner's commit the privacy check could not look at (the pre-commit
 hook writes it, from Python or from the shell template). A call a scheduled run's broker ran
 for it (:mod:`scout.sandbox.kb_broker`) also carries ``run``, the run's id. A failure to write
 it never fails the read: it costs a warning on stderr.
+
+At :data:`MAX_BYTES` the file moves to ``kb-reads.1.jsonl``, replacing the copy there, so a vault keeps between
+one and two caps of it, months of rows at the rate runs write them (the doctor reads the last week). A hosted
+vault's log isn't moved aside.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from scout import safe_write
 from scout.kb import hosted
 
 LOG_NAME = "kb-reads.jsonl"
+MAX_BYTES = 8 * 1024 * 1024  # half of log_retention.WARN_BYTES, past which the doctor reports a log
 ENV_RUN = "SCOUT_KB_BROKER_RUN"  # scout.sandbox.kb_broker.ENV_RUN: the run a broker's kb call is for
 
 
@@ -114,6 +119,10 @@ def log_event(
                 log.write(line)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file() and path.stat().st_size >= MAX_BYTES:
+            from scout import jsonl_log  # every kb read logs, and hardly any finds the log full
+
+            jsonl_log.rotate_if_full(path, max_bytes=MAX_BYTES)
         # One write per line, O_APPEND: concurrent runs don't interleave a line.
         with safe_write.open_append(path, mode=0o600, binary=True) as fh:
             fh.write(line.encode("utf-8"))

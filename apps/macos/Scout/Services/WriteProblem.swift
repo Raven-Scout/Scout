@@ -186,7 +186,7 @@ struct WriteProblem: Equatable, Identifiable {
         switch e {
         case .reservedAuthor:
             return WriteProblem(kind: .failed, title: title,
-                                message: "Your comment name is 'scout', which is Scout's own. Set another name in Settings ▸ Authorship.",
+                                message: "Your comment name is 'scout', which is Scout's own. Set another name in Settings ▸ General.",
                                 retryable: false, settingsAnchor: SettingsAnchor.authorship)
         case .cliNonZeroExit(let code, let message):
             // The engine's own words say what it refused (a status that changed, a lock

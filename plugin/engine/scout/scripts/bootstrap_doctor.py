@@ -23,6 +23,7 @@ from pathlib import Path
 
 import yaml
 
+from scout import jsonl_log
 from scout.config import config_load_problem
 from scout.config_text import read_config_text
 from scout.doctor_triage import TriageEntry, WarningMeta
@@ -328,7 +329,35 @@ def _check_cron_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
     scheduled = Path(data_dirs[-1]) if data_dirs else default_vault(home)
     if scheduled.resolve() != vault.resolve():
         errors.append(f"cron: the scout jobs run the vault at {scheduled}, not {vault}. {fix}")
-    return errors, []
+    return errors, _check_cron_service()
+
+
+def _check_cron_service() -> list[str]:
+    """Linux: the jobs are in the crontab, but nothing here reads it. Usual in WSL without systemd."""
+    from scout import linux_host
+    from scout.sandbox.backend import in_linux_view
+
+    # A sandboxed run has a process list of its own, with no cron in it.
+    if in_linux_view() or linux_host.cron_running() is not False:
+        return []
+    hint = " (in WSL, systemd must be on: docs/windows-wsl.md)" if linux_host.in_wsl() else ""
+    return [
+        "cron: the scout jobs are installed, but the cron service isn't running, so no scheduled run will start. "
+        f"Start it: `sudo systemctl enable --now cron` (`crond` on Fedora and Arch){hint}"
+    ]
+
+
+def _check_windows_drive(*, vault: Path) -> list[str]:
+    """WSL: a vault on a Windows drive has no file permissions, and is slow."""
+    from scout import linux_host
+
+    if not linux_host.on_windows_drive(vault):
+        return []
+    return [
+        f"the vault is on a Windows drive ({vault}): file permissions don't hold there, the Linux sandbox can't "
+        "protect runs there, and it is slow. Keep it on the Linux disk, for example ~/Scout; Windows programs can "
+        "open that folder under \\\\wsl.localhost"
+    ]
 
 
 def _check_scheduled_jobs(*, home: Path, vault: Path) -> tuple[list[str], list[str]]:
@@ -1545,27 +1574,28 @@ def privacy_audit_counts(vault: Path, *, now: datetime) -> tuple[int, int]:
     if cutoff.tzinfo is None:
         cutoff = cutoff.replace(tzinfo=UTC)
     blocked = unchecked = 0
-    try:
-        with log.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:  # streamed: the log only grows
-                # Cheap pre-filter on the sorted-key rows: nothing to count → skip unparsed.
-                if '"blocked": true' not in line and '"paths_denied": 0,' in line and UNCHECKED_EVENT not in line:
-                    continue
-                try:
-                    row = json.loads(line)
-                    ts = datetime.fromisoformat(row["ts"])
-                    hit = row.get("blocked") is True or int(row.get("paths_denied") or 0) > 0
-                    gap = row.get("event") == UNCHECKED_EVENT
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    continue
-                if ts.tzinfo is None:
-                    ts = ts.replace(tzinfo=UTC)
-                if ts < cutoff:
-                    continue
-                blocked += hit
-                unchecked += gap
-    except OSError:
-        return 0, 0
+    for part in (jsonl_log.rotated(log), log):  # the copy moved aside at the cap can hold some of the week
+        try:
+            with part.open(encoding="utf-8", errors="replace") as fh:
+                for line in fh:  # streamed: up to twice the log's cap
+                    # Cheap pre-filter on the sorted-key rows: nothing to count → skip unparsed.
+                    if '"blocked": true' not in line and '"paths_denied": 0,' in line and UNCHECKED_EVENT not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                        ts = datetime.fromisoformat(row["ts"])
+                        hit = row.get("blocked") is True or int(row.get("paths_denied") or 0) > 0
+                        gap = row.get("event") == UNCHECKED_EVENT
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        continue
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=UTC)
+                    if ts < cutoff:
+                        continue
+                    blocked += hit
+                    unchecked += gap
+        except OSError:
+            continue
     return blocked, unchecked
 
 
@@ -2277,6 +2307,7 @@ def run_doctor(
     warnings.extend(_check_backlog_lint(vault=vault))
     warnings.extend(_check_action_items_conflicts(vault=vault))
     warnings.extend(_check_scout_tz(vault=vault))
+    warnings.extend(_check_windows_drive(vault=vault))
     warnings.extend(_check_lab_migration(vault=vault, now=now))
     warnings.extend(_check_undo_leftovers(vault=vault))
     try:  # the vault's git store and Scout's own state folders, each against a threshold (#923)

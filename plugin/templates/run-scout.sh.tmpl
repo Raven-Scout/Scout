@@ -159,7 +159,8 @@ Important:
 - The knowledge base and action items are in {{SCOUT_DIR}}/knowledge-base/ and {{SCOUT_DIR}}/action-items/.
 - Always use [[wikilinks]] when referencing KB files.
 - Commit frequently — every meaningful change gets its own commit.
-- Your output should focus on what you found and changed, not infrastructure steps."
+- Your output should focus on what you found and changed, not infrastructure steps.
+- Before you write the list or the wrap: check every fact that matters in a second tool before you state it. When two sources disagree, never pick one: give both values with their sources and mark it as an open question. A later explicit correction is not a disagreement, and neither is a note that is older than the live status of its ticket or pull request: the live status counts. Read threads with replies to the end, and look at what {{USER_NAME}} already sent. Say which sources you could not read. Don't list other people's tasks as {{USER_NAME}}'s to do; what {{USER_NAME}} is waiting for goes under Watching. Say so when something has no owner."
 
 echo "=== {{INSTANCE_NAME}} run starting at $(date) ===" >> "$LOG_FILE"
 
@@ -374,6 +375,13 @@ echo "=== model: $SCOUT_MODEL ===" >> "$LOG_FILE"
 # each hook has a time budget, and one that runs past it is stopped and the run goes on with what
 # it left from earlier runs. The hooks write .scout-cache/ for the skill files to consume.
 scout_prepare_session
+
+# Since when to read, and the channel the owner writes in (scout/where_to_look.py), at the end of the
+# prompt. Without an answer (an older engine, a broken setting) the prompt stays as it is.
+if RUN_WHERE_TO_LOOK="$("$SCOUTCTL_BIN" pre-session where-to-look 2>>"$LOG_FILE")" && [ -n "$RUN_WHERE_TO_LOOK" ]; then
+    PROMPT="$PROMPT
+$RUN_WHERE_TO_LOOK"
+fi
 
 # The session's --name. Every retry attempt gets the same one, so the cost step
 # below can find each attempt's transcript by it.

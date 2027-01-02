@@ -84,7 +84,7 @@ def test_detect_nonempty_non_vault_is_refused(tmp_path):
     (tmp_path / "Scout").mkdir()
     (tmp_path / "Scout" / "notes.txt").write_text("hi")
     plan = detect(tmp_path / "Scout")
-    assert plan.action is AutoAction.REFUSED and "not a Scout vault" in plan.reason
+    assert plan.action is AutoAction.REFUSED and "they aren't Scout's" in plan.reason
 
 
 def test_run_installs_then_upgrades(tmp_path):
@@ -209,7 +209,7 @@ def test_detect_ds_store_plus_content_is_refused(tmp_path):
     (vault / ".DS_Store").write_bytes(b"\x00\x00")
     (vault / "notes.txt").write_text("hi")
     plan = detect(vault)
-    assert plan.action is AutoAction.REFUSED and "not a Scout vault" in plan.reason
+    assert plan.action is AutoAction.REFUSED and "they aren't Scout's" in plan.reason
 
 
 def test_detect_dotgit_only_dir_is_refused(tmp_path):
@@ -219,7 +219,7 @@ def test_detect_dotgit_only_dir_is_refused(tmp_path):
     vault.mkdir()
     (vault / ".git").mkdir()
     plan = detect(vault)
-    assert plan.action is AutoAction.REFUSED and "not a Scout vault" in plan.reason
+    assert plan.action is AutoAction.REFUSED and "they aren't Scout's" in plan.reason
 
 
 def test_run_lock_busy_becomes_refused(tmp_path, monkeypatch):

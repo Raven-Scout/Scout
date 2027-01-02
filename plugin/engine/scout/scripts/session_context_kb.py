@@ -14,6 +14,9 @@ A usage audit of scheduled runs found two gaps the pre-session step can close:
   header, ``role``/``team``, and the ontology's ``manages``/``managed_by``/
   ``reports_to`` relations.
 
+- **Undone changes.** A run reads the same sources as the one before it, so it could make a change the owner had just
+  taken back. :func:`undone_changes` lists those changes with the owner's reasons, before the run edits any note.
+
 Every row carries the path's ``visibility`` from the same labels ``scoutctl kb``
 uses; a path the reader may not see is left out. :func:`fit_budget` keeps each
 of these sections, and the file as a whole, within :data:`SESSION_CONTEXT_MAX_BYTES`.
@@ -29,6 +32,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from scout.kb import word_forms
 from scout.kb.privacy import under_from_agents
 
 # ----- size budget ---------------------------------------------------------------
@@ -40,6 +44,8 @@ PROJECT_KNOWLEDGE_MAX_BYTES = 64_000
 GRAPH_CONTEXT_MAX_BYTES = 32_000
 PEOPLE_CONTEXT_MAX_BYTES = 24_000
 LAB_MAX_BYTES = 16_000
+UNDONE_MAX_BYTES = 16_000
+UNDONE_DIFF_LINES = 40  # per change; `scoutctl kb undone <path>` prints the rest
 
 GRAPH_CONTEXT_ENV = "SCOUT_KB_GRAPH_CONTEXT"
 GO_DEEPER_MAX_ENTRIES = 25
@@ -297,6 +303,12 @@ def _names_index(people: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
     return {k: v for k, v in index.items() if k not in clashes}
 
 
+def _names_in_full(name: str, text: str) -> bool:
+    if word_forms.is_dense(name):  # no space around the name (田中太郎さん), and often none in it
+        return len(name) > 2 and name in text
+    return " " in name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) is not None
+
+
 def mentioned_people(text: str, people: Mapping[str, Mapping[str, Any]]) -> list[str]:
     """The people ``text`` names: a ``[[wikilink]]`` to their note (name, alias or slug) or their full name."""
     index = _names_index(people)
@@ -308,7 +320,7 @@ def mentioned_people(text: str, people: Mapping[str, Mapping[str, Any]]) -> list
                 found.setdefault(index[key])
                 break
     for name in people:
-        if " " in name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text):
+        if _names_in_full(name, text):
             found.setdefault(name)
     return list(found)
 
@@ -446,6 +458,22 @@ def lab_block(vault: Path, labels: Mapping[str, str], *, full: bool) -> dict[str
     from scout.lab import summary
 
     return summary.lab_list(vault, labels, full=full)
+
+
+# ----- undone changes ---------------------------------------------------------------
+
+
+def undone_changes(vault: Path, reader: str) -> dict[str, Any]:
+    """``{"changes": [row, …], "total": N, "truncated": False}``: the changes the owner undid that still stand
+    (:func:`scout.kb.undone.undone`), newest first, each diff at most :data:`UNDONE_DIFF_LINES` lines."""
+    from scout.kb.undone import undone
+
+    rows = [r.to_json() for r in undone(vault, reader)]
+    for row in rows:
+        lines = (row["diff"] or "").split("\n")
+        if len(lines) > UNDONE_DIFF_LINES:
+            row["diff"], row["diff_cut"] = "\n".join(lines[:UNDONE_DIFF_LINES]), True
+    return {"changes": rows, "total": len(rows), "truncated": False}
 
 
 # ----- graph context (Arm C precompute) -------------------------------------------
@@ -794,11 +822,30 @@ def _trim_graph_context(section: dict[str, Any], limit: int) -> dict[str, Any]:
     return out
 
 
+def _trim_undone(section: dict[str, Any] | None, limit: int) -> dict[str, Any] | None:
+    """Drop the diffs first, from the oldest undo on, then the oldest rows: a run can ask ``scoutctl kb undone`` for a
+    diff, once a row has told it there is one. None (git couldn't say) stays None."""
+    if not section:
+        return section
+    rows = [dict(r) for r in section.get("changes") or []]
+    out = {**section, "changes": rows}
+    for row in reversed(rows):
+        if _size(out) <= limit:
+            return out
+        if row.get("diff") is not None:
+            row["diff"], row["diff_cut"] = None, True
+    while rows and _size(out) > limit:
+        rows.pop()
+        out["truncated"] = True
+    return out
+
+
 _SECTIONS: tuple[tuple[str, int, Callable[[Any, int], Any]], ...] = (
     ("project_knowledge", PROJECT_KNOWLEDGE_MAX_BYTES, _trim_projects),
     ("graph_context", GRAPH_CONTEXT_MAX_BYTES, _trim_graph_context),
     ("people_context", PEOPLE_CONTEXT_MAX_BYTES, _trim_people),
     ("lab", LAB_MAX_BYTES, _trim_lab),
+    ("undone_changes", UNDONE_MAX_BYTES, _trim_undone),
 )
 
 

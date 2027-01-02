@@ -58,6 +58,7 @@ struct OnboardingView: View {
                 : "Scout sets up everything it needs. You bring a paid Claude plan."
         case .prerequisites: return "Scout needs these on your Mac. Each one has a button if it's missing."
         case .engine: return "Installing the Scout engine."
+        case .firstLook: return "See what Scout can already find on this Mac, before you connect any tools."
         case .identity: return "Your name and email go in Scout's commit messages and notes."
         case .connectors: return "Scout reads the tools you've connected to Claude. Untick any it shouldn't read."
         case .vault: return "Creating your Scout folder and scheduling the runs."
@@ -65,14 +66,14 @@ struct OnboardingView: View {
         }
     }
 
-    /// "Step 3 of 7 · Install the engine" over the bar, so the steps have
+    /// "Step 3 of 8 · Install the engine" over the bar, so the steps have
     /// names and a count (audit #89).
     private var stepIndicator: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Step \(model.step.number) of \(OnboardingViewModel.Step.count) · \(model.step.title)")
+            Text("Step \(model.stepNumber) of \(model.steps.count) · \(model.step.title)")
                 .font(DS.font(.caption, weight: .medium)).foregroundStyle(DS.Ink.p3)
             HStack(spacing: 6) {
-                ForEach(OnboardingViewModel.Step.allCases, id: \.rawValue) { s in
+                ForEach(model.steps, id: \.rawValue) { s in
                     Capsule().fill(s.rawValue <= model.step.rawValue ? DS.Accent.fill : DS.Paper.sunk).frame(height: 4)
                         .help(s.title)
                 }
@@ -87,6 +88,7 @@ struct OnboardingView: View {
         case .welcome: welcome
         case .prerequisites: prerequisites
         case .engine: progressList([.ensureUv, .unpackEngine, .buildVenv, .registerWithClaudeCode])
+        case .firstLook: FirstLookStep(model: model)
         case .identity: identity
         case .connectors: connectors
         case .vault: vault
@@ -107,6 +109,7 @@ struct OnboardingView: View {
                 }
             }
             progressList([.bootstrapVault, .verify])
+            helpText("macOS may say that a background item was added. That's Scout's schedule: leave it on, or Scout can't start its runs.")
         }
     }
 
@@ -114,13 +117,15 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 12) {
             bullet("Scout reads your work tools on a schedule and writes a short list of what needs your attention each day.")
             bullet("It keeps everything, your action items and notes, in the Scout folder below, on this Mac.")
+            bullet("On its own, it only reads your tools and can send you a short summary in Slack. It changes something in them, such as a ticket or your calendar, only when you ask it to.")
             bullet("What Scout reads is sent to Claude, through your own Claude account, so Claude can work on it.")
             bullet("You need a paid Claude plan. The free plan doesn't include Claude Code, which Scout runs on.")
             DisclosureGroup("What gets installed?") {
                 VStack(alignment: .leading, spacing: 6) {
                     bullet("The Scout engine, a Claude Code plugin, in ~/.local/share/scout.")
-                    bullet("A private Python environment built with uv. Nothing system-wide changes.")
-                    bullet("Claude Code learns the /scout-* commands, and macOS (launchd) starts the scheduled runs.")
+                    bullet("Its own copy of Python, and uv, the free program that sets it up. Any Python you already have isn't touched.")
+                    bullet("A schedule, so macOS can start Scout's runs even when the app is closed.")
+                    bullet("Commands for Claude Code that start with /scout-. You don't need them to use the app.")
                 }
                 .padding(.top, 4)
             }
@@ -148,10 +153,10 @@ struct OnboardingView: View {
             prereqRow("Claude Code", ok: claudeOK, detail: claudeDetail(p?.claude),
                       actionTitle: claudeOK ? nil : "Install in Terminal…", action: installClaudeCode)
             prereqRow("Signed in to Claude", ok: signedIn,
-                      detail: signedIn ? signedInDetail(p) : "Scheduled runs need a signed-in Claude Code. You can finish setup first.",
+                      detail: p == nil ? "Checking…" : signedIn ? signedInDetail(p) : "Scheduled runs need a signed-in Claude Code. You can finish setup first.",
                       actionTitle: signedIn || !claudeOK ? nil : "Sign in…", action: signIn)
             prereqRow("Apple's developer tools", ok: gitOK,
-                      detail: gitOK ? "Present" : "Free from Apple. Scout uses the git in them to keep a history of your notes. Press Install, then follow Apple's window. It can take a while, and this list notices when it's done.",
+                      detail: p == nil ? "Checking…" : gitOK ? "Installed" : "Free from Apple. Scout uses the git in them to keep a history of your notes. Press Install, then follow Apple's window. It can take a while, and this list notices when it's done. On a work Mac, you may need your IT team to install them.",
                       actionTitle: gitOK || p == nil ? nil : "Install…", action: installCommandLineTools)
             Button("Re-check", action: recheck)
                 .buttonStyle(.ds(.secondary, size: .small))
@@ -196,10 +201,14 @@ struct OnboardingView: View {
 
     private var identity: some View {
         VStack(alignment: .leading, spacing: 12) {
-            field("Instance name", text: $model.identity.instanceName, placeholder: "Scout")
             field("Your name", text: $model.identity.userName, placeholder: "Alex")
             field("Email", text: $model.identity.userEmail, placeholder: "alex@example.com")
+            if let hint = model.identityHint { helpText(hint) }
             timezonePicker
+            VStack(alignment: .leading, spacing: 6) {
+                field("What to call Scout", text: $model.identity.instanceName, placeholder: "Scout")
+                helpText("The name your assistant goes by in its notes and messages. Most people leave it as Scout.")
+            }
             spendingLimits
         }
     }
@@ -221,7 +230,7 @@ struct OnboardingView: View {
         }
     }
 
-    /// The two budget numbers, named as Settings ▸ Budget names them, on
+    /// The two budget numbers, named as Settings ▸ Runs names them, on
     /// the step that asks about you rather than among the connectors (#90).
     /// Folded away, since the defaults suit most people; a value that blocks
     /// Continue always shows.
@@ -230,7 +239,7 @@ struct OnboardingView: View {
             Text("Spending limits").font(DS.font(.headline, weight: .medium)).foregroundStyle(DS.Ink.p1)
                 .padding(.top, 6)
                 .accessibilityAddTraits(.isHeader)
-            helpText("Scout starts with limits that suit most people. You can change them now, or later in Settings ▸ Budget.")
+            helpText("These aren't a bill. The dollar amounts are Scout's estimate of how much of your Claude plan its runs use, so it can stop before using too much. The limits it starts with suit most people. You can change them now, or later in Settings ▸ Runs.")
             DisclosureGroup("Change limits", isExpanded: Binding(get: { showsLimits || !model.dailyBudgetIsValid || !model.maxBudgetIsValid },
                                                                  set: { showsLimits = $0 })) {
                 limitFields.padding(.top, 6)
@@ -259,7 +268,7 @@ struct OnboardingView: View {
     private var connectors: some View {
         VStack(alignment: .leading, spacing: 10) {
             if model.isSignedOut {
-                signInFirst("Sign in to Claude first. Until you do, Scout can't see the tools you've connected.")
+                SetupSignInRow(model: model, text: "Sign in to Claude first. Until you do, Scout can't see the tools you've connected.")
             }
             ForEach(model.connectorKeys, id: \.self) { key in
                 Toggle(isOn: connectorBinding(key)) {
@@ -283,7 +292,7 @@ struct OnboardingView: View {
                 Text("With no tool ticked, Scout has nothing to read, and its briefings will be close to empty. You can also turn tools on later, in Settings ▸ General.")
                     .font(DS.font(.caption)).foregroundStyle(DS.Status.warn).fixedSize(horizontal: false, vertical: true)
             }
-            helpText("Missing one? Connect your tools opens Claude's settings in your browser. Turn on the ones you use, then come back: Scout looks again.")
+            helpText("Missing one? Connect your tools opens Claude's settings in your browser. Turn on the ones you use, then come back: Scout looks again. If your Claude account is your company's, whoever manages it may have to allow a tool first.")
             HStack(spacing: 8) {
                 Button("Connect your tools…") { model.openConnectorsPage() }
                     .buttonStyle(.ds(.secondary, size: .small))
@@ -313,15 +322,6 @@ struct OnboardingView: View {
         }
     }
 
-    /// What waits on the Claude sign-in, with the button that starts it. The
-    /// steps that show it notice by themselves when it's done (`pollSignIn`).
-    private func signInFirst(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(text).font(DS.font(.label)).foregroundStyle(DS.Status.warn).fixedSize(horizontal: false, vertical: true)
-            Button("Sign in…", action: signIn).buttonStyle(.ds(.secondary, size: .small))
-        }
-    }
-
     private func connectorBinding(_ key: String) -> Binding<Bool> {
         Binding(get: { model.enabledConnectors.contains(key) },
                 set: { on in if on { model.enabledConnectors.insert(key) } else { model.enabledConnectors.remove(key) } })
@@ -337,21 +337,25 @@ struct OnboardingView: View {
             Observing(model.claudeSignIn) { firstBriefing }
             // Scheduled runs use your Claude login. The long-lived sign-in is only a fallback: runs get no
             // claude.ai connectors with it (#894, spec §6.5).
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Fallback sign-in (no connectors)").font(DS.font(.body, weight: .semibold)).foregroundStyle(DS.Ink.p1)
-                Text("Scheduled runs use your Claude login. Set up the fallback only if you can't keep that login signed in.")
-                    .font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
-                    .fixedSize(horizontal: false, vertical: true)
-                SettingsCard { ClaudeSignInPanel(service: model.claudeSignIn) }
+            // Folded away: someone new to Scout who sets it up loses every connector.
+            DisclosureGroup("Fallback sign-in (no connectors)") {
+                VStack(alignment: .leading, spacing: 8) {
+                    helpText("Most people don't need this. Scheduled runs use your Claude login. Set up the fallback only if you can't keep that login signed in.")
+                    SettingsCard { ClaudeSignInPanel(service: model.claudeSignIn) }
+                }
+                .padding(.top, 6)
             }
+            .font(DS.font(.body))
             .padding(.top, 8)
         }
+        // The panel asked for this when it was always open; the briefing button still needs the answer.
+        .task { if model.claudeSignIn.status == nil && model.claudeSignIn.phase == .idle { await model.claudeSignIn.refresh() } }
         .task { await model.pollSignIn() }
     }
 
     @ViewBuilder private var firstBriefing: some View {
         if model.briefingNeedsSignIn {
-            signInFirst("Sign in to Claude first. Scout can't run a briefing until you do.")
+            SetupSignInRow(model: model, text: "Sign in to Claude first. Scout can't run a briefing until you do.")
         }
         Button("Run your first briefing now") { Task { await model.runFirstBriefing() } }
             .buttonStyle(.ds(model.briefingComesFirst ? .primary : .secondary))

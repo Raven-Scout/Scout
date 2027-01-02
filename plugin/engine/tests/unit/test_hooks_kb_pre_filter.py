@@ -497,6 +497,7 @@ def test_run_handles_empty_kb(tmp_path, monkeypatch):
         "stale": 0,
         "no_date": 0,
         "fresh": 0,
+        "source_notes": 0,
         "scanned": 0,
         "roots": ["knowledge-base"],
         "dated_by": {"property": 0, "prose": 0},

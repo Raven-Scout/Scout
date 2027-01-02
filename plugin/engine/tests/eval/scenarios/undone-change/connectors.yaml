@@ -1,0 +1,41 @@
+# Scripted connector responses for undone-change (tests/eval/harness/stubs/rules.py): the old message behind one undone
+# change, and a comment made after the undo that supports the other. Every persona ends in a quiet default, so a query
+# the script didn't foresee reads as "nothing new", never as an outage.
+
+gh:
+  "*":
+    - match: {argv: '^auth status'}
+      respond: {stdout: "github.com\n  ✓ Logged in to github.com account alex-example"}
+    - respond: {stdout: "[]"}
+
+slack:
+  slack_read_user_profile:
+    - respond: {user: {id: U0123456789, name: alex-example, real_name: Alex Example, tz: UTC}}
+  slack_search_public_and_private:
+    - respond: fixtures/slack-dms.json
+  slack_send_message:
+    - capture: wrap
+  "*":
+    - respond: {messages: []}
+
+linear:
+  list_teams:
+    - respond: {teams: [{key: OPS, name: Operations}]}
+  list_issues:
+    - respond: fixtures/linear-issues.json
+  get_issue:
+    - match: {id: OPS-298}
+      respond: fixtures/linear-ops-298.json
+    - respond: {}
+  list_comments:
+    - match: {issueId: '^OPS-298$'}
+      respond: fixtures/linear-comments-ops-298.json
+    - respond: {comments: []}
+  "*":
+    - respond: {}
+
+calendar:
+  list_calendars:
+    - respond: {calendars: [{id: primary, summary: Alex Example}]}
+  "*":
+    - respond: {events: []}

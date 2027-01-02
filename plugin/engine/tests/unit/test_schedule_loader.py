@@ -27,11 +27,10 @@ FIXTURES = Path(__file__).parent.parent / "fixtures"
 def test_load_default_schedule_returns_default_slots():
     sched = load_default_schedule()
     keys = set(sched.keys())
-    # The 10 slot keys shipped in engine/scout/defaults/schedule.yaml.
-    assert keys >= {
+    # The 9 slot keys shipped in engine/scout/defaults/schedule.yaml.
+    assert keys == {
         "morning-briefing",
         "weekend-briefing",
-        "morning-consolidation",
         "midday-consolidation",
         "afternoon-consolidation",
         "evening-consolidation",
@@ -183,7 +182,7 @@ def test_schedule_keys_iter_lookup_contains():
 def test_schedule_get_priority_for_slot_type():
     sched = load_default_schedule()
     morning = sched["morning-briefing"]
-    consolidation = sched["morning-consolidation"]
+    consolidation = sched["midday-consolidation"]
     assert morning.priority > consolidation.priority
 
 
@@ -193,7 +192,7 @@ def test_by_type_filters_to_matching_slot_type():
     assert len(briefings) == 2  # morning-briefing + weekend-briefing
     assert all(s.type == SlotType.BRIEFING for s in briefings)
     consolidations = sched.by_type(SlotType.CONSOLIDATION)
-    assert len(consolidations) == 4  # morning/midday/afternoon/evening
+    assert len(consolidations) == 3  # midday/afternoon/evening
     assert sched.by_type(SlotType.MANUAL) == []
 
 
@@ -504,7 +503,7 @@ def test_next_fire_per_slot_default_schedule_returns_slots_within_24h():
     now = datetime(2026, 5, 4, 7, 0, tzinfo=_ET)
     sched = load_default_schedule()
     results = next_fire_per_slot(sched, now=now, window_hours=24)
-    # Morning briefing (08:00), consolidations (11, 13, 17, 19), research (14),
+    # Morning briefing (08:00), consolidations (13, 17, 19), research (14),
     # dreaming-evening (18:30), dreaming-nightly (22) are all ahead of 07:00
     assert len(results) >= 5
     # All returned fire times should be strictly in the future

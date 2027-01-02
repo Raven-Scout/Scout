@@ -7,8 +7,12 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 | Topic | What it covers |
 | --- | --- |
 | [Getting started](getting-started.md) | One-page setup and daily-use guide for people who don't code. |
+| [Windows, through WSL 2](windows-wsl.md) | Setting Scout up in Windows' own Linux. Not used day to day yet. |
+| [Extending Scout](extending.md) | How to add a connector, a skill or an instruction. |
+| [Back up or move Scout](moving-computers.md) | Back your Scout folder up to one file, and restore it on a new computer. |
 | [Architecture](architecture/README.md) | System context, components, deployment, and scheduled runs. |
 | [MCP server](mcp-server.md) | Server setup and tools. |
+| [Importing notes](importing-notes.md) | Bring an Obsidian vault or a folder of Markdown notes into Scout. |
 | [Query CLI](query-cli.md) | Command-line queries against the knowledge base. |
 | [Runtimes](runtimes.md) | Runtime choices and how Scout launches work. |
 | [Environment reference](reference/environment.md) | Configuration and environment variables. |

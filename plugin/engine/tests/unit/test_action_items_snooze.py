@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from scout.action_items.cli import cli_snooze
 from scout.action_items.snooze import snooze
 from scout.errors import ActionItemError
 from scout.events import Event
@@ -143,6 +144,31 @@ def test_snooze_rejects_non_date_until(fake_data_dir: Path) -> None:
 
 
 DAY = dt.date(2026, 4, 26)
+
+
+@pytest.mark.parametrize("until", ["2026-04-25", "2026-04-26"])
+def test_cli_snooze_requires_a_later_date(tmp_path: Path, until: str) -> None:
+    daily = tmp_path / "action-items" / f"action-items-{DAY}.md"
+    daily.parent.mkdir()
+    before = b"- [ ] [#A3F7] task\n"
+    daily.write_bytes(before)
+    with pytest.raises(ActionItemError, match=rf"{until}.*{DAY}"):
+        cli_snooze(until=until, subject=None, by_id="A3F7", from_kind=None, path=daily)
+    assert daily.read_bytes() == before
+
+
+def test_cli_snooze_accepts_day_after_file_date(tmp_path: Path) -> None:
+    daily = tmp_path / "action-items" / f"action-items-{DAY}.md"
+    daily.parent.mkdir()
+    daily.write_text("- [ ] [#A3F7] task\n")
+    cli_snooze(until="2026-04-27", subject=None, by_id="A3F7", from_kind=None, path=daily)
+    assert "snoozed-until: 2026-04-27" in daily.read_text()
+
+
+def test_cli_snooze_uses_configured_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scout.action_items.snooze._today", lambda data_dir: DAY)
+    with pytest.raises(ActionItemError, match=rf"{DAY}.*{DAY}"):
+        cli_snooze(until=str(DAY), subject="task", by_id=None, from_kind=None, path=None)
 
 
 def _snooze(vault: Path, text: str, until: str, **kw: str) -> str:

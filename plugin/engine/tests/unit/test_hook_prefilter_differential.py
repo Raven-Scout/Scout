@@ -388,6 +388,8 @@ SHELL_VERSION_REASON = (
     "a shell by a versioned name (bash5, zsh-5.9) runs a quoted program or its stdin as bash and zsh do"
     " (review of #1017, round 6)"
 )
+DELEGATE_INBOX_REASON = "a delegate's inbox link and expiry are the owner's to set (bulk review spec, T15)"
+INBOX_ALT = r"inbox([[:space:]]|\\[nt])+(pull|apply|revert|sync|review)"
 PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     (
         "(rg|find|tree|du|ag|ack|fd|ugrep)",
@@ -413,7 +415,10 @@ PATTERN_EDITS: tuple[tuple[str, str, str], ...] = (
     ),
     ("|SCOUT_SECRETS|", "|SCOUT_SECRETS|" + CREDENTIALS_ALT + "|", CREDENTIALS_REASON),
     ("((ba|z|da|k)?sh|eval|source)", "((ba|z|da|k)?sh(-?[0-9][0-9.]*)?|eval|source)", SHELL_VERSION_REASON),
+    (INBOX_ALT, INBOX_ALT + r"|delegate([[:space:]]|\\[nt])+inbox", DELEGATE_INBOX_REASON),
 )
+# A command that links a delegate's inbox or sets its expiry.
+DELEGATE_INBOX_WORD = re.compile(r"delegate(\s|\\[nt])+inbox")
 # A command that runs a shell by a versioned name.
 SHELL_VERSION_WORD = re.compile(r"(^|[^A-Za-z0-9_.-]|\\[nt])(ba|z|da|k)?sh-?[0-9]", re.IGNORECASE)
 # A command that runs trash.
@@ -477,6 +482,8 @@ NO_CWD_TO_READ = "no cwd in the payload: the filter now starts Python, which dec
 def _intended(case: Case) -> str | None:
     if case.id in INTENDED_DIFFERENCES:
         return INTENDED_DIFFERENCES[case.id]
+    if case.entry == "kb-read-gate" and DELEGATE_INBOX_WORD.search(case.payload):
+        return DELEGATE_INBOX_REASON
     if case.entry == "kb-read-gate" and ALIAS_WORD.search(case.payload):
         return ALIAS_REASON
     if case.entry == "kb-read-gate" and GREP_WORD.search(case.payload):
@@ -1385,7 +1392,7 @@ def test_bash_corpus_matches_the_old_pattern_plus_the_expansions_exactly() -> No
     assert old < new  # the widening widened
     # The intended edits move a line only towards Python, and only for a command they are about.
     assert old <= edited, sorted(corpus[n - 1] for n in old - edited)
-    about = (ALIAS_WORD, GREP_WORD, GNU_WORD, TRASH_WORD, PYTHON_SUFFIX_WORD)
+    about = (ALIAS_WORD, GREP_WORD, GNU_WORD, TRASH_WORD, PYTHON_SUFFIX_WORD, DELEGATE_INBOX_WORD)
     assert [corpus[n - 1] for n in edited - old if not any(w.search(values[n - 1]) for w in about)] == []
     assert edited - old  # the corpus does hold the aliases
     # The corpus exercises both answers, or the comparison above proves little.

@@ -59,9 +59,16 @@ nonisolated struct DelegateStatus: Equatable, Sendable, Decodable {
         let waiting: Int?
         /// Files in the inbox folder no pull took: something else put them there.
         let untaken: Int?
+        /// Of `review`: how many one bulk accept could take, and how many it leaves for a look of their own. Nil
+        /// from an engine before batches, or when it couldn't read the proposals.
+        var bulkReady: Int? = nil
+        var held: Int? = nil
+        /// Proposals that waited past the owner's own limit and were rejected.
+        var expired: Int? = nil
 
         private enum CodingKeys: String, CodingKey {
-            case refusal, review, waiting, untaken
+            case refusal, review, waiting, untaken, held, expired
+            case bulkReady = "bulk_ready"
             case linkedAt = "linked_at", lastPull = "last_pull", oldestReview = "oldest_review"
         }
     }

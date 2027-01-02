@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>297 logged mistakes, classified — Scout</title>
+<title>301 logged mistakes, classified — Scout</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Scout logged 297 of its own mistakes over seven and a half months of unattended runs. Every entry was classified against a fixed rubric. Who catches the mistakes changed, prevention is unproven, and a third of fixes didn't hold.">
+<meta name="description" content="Scout logged 301 of its own mistakes over almost nine months of unattended runs. Every entry was classified against a fixed rubric. Who catches the mistakes changed, prevention is unproven, and a third of fixes didn't hold.">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#f3f4f1" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1112" media="(prefers-color-scheme: dark)">
@@ -14,18 +14,18 @@
 {
   "@context": "https://schema.org",
   "@type": "Article",
-  "headline": "297 logged mistakes from an unattended Claude Code agent, classified",
-  "description": "Scout logged 297 of its own mistakes over seven and a half months of unattended runs. Every entry was classified against a fixed rubric.",
+  "headline": "301 logged mistakes from an unattended Claude Code agent, classified",
+  "description": "Scout logged 301 of its own mistakes over almost nine months of unattended runs. Every entry was classified against a fixed rubric.",
   "datePublished": "2026-11-25",
-  "dateModified": "2026-12-09",
+  "dateModified": "2027-01-02",
   "image": "https://raven-scout.github.io/Scout/assets/og.png",
   "mainEntityOfPage": "https://raven-scout.github.io/Scout/writing/mistake-log-analysis.html",
   "author": {"@type": "Organization", "name": "Raven Scout", "url": "https://raven-scout.github.io/Scout/"},
   "publisher": {"@type": "Organization", "name": "Raven Scout", "url": "https://raven-scout.github.io/Scout/"}
 }
 </script>
-<meta property="og:title" content="297 logged mistakes from an unattended Claude Code agent, classified">
-<meta property="og:description" content="Who catches the mistakes changed. Prevention is unproven. A third of fixes didn't hold. The data from seven and a half months of Scout's own mistake log.">
+<meta property="og:title" content="301 logged mistakes from an unattended Claude Code agent, classified">
+<meta property="og:description" content="Who catches the mistakes changed. Prevention is unproven. A third of fixes didn't hold. The data from almost nine months of Scout's own mistake log.">
 <meta property="og:url" content="https://raven-scout.github.io/Scout/writing/mistake-log-analysis.html">
 <meta property="og:image" content="https://raven-scout.github.io/Scout/assets/og.png">
 <meta property="og:image:width" content="1200">
@@ -107,14 +107,20 @@
   .chart .ln { fill: none !important; } .chart text.lab { stroke: none; }
   .chart .lab.bad { fill: var(--g-bad); font-size: 14px; }
 
+  .on-phone { display: none; }
+  .keys { list-style: none; padding: 0 !important; margin: 10px 0 0 !important; }
+  .keys li { margin: 0 0 4px !important; font-size: 14.5px !important; line-height: 1.4 !important; font-weight: 600; }
+  .keys .k-me { color: var(--s-me); } .keys .k-agent { color: var(--s-agent); } .keys .k-reach { color: var(--s-third); }
+  .keys .k-code { color: var(--c-code); } .keys .k-ins { color: var(--c-ins); } .keys .k-judg { color: var(--c-judg); }
+
   /* unit charts */
   .units .u { transition: opacity .2s; }
   .units .c-ins { fill: var(--c-ins); } .units .c-code { fill: var(--c-code); } .units .c-judg { fill: var(--c-judg); }
   .units .c-abs { fill: var(--c-abs); } .units .c-ta { fill: var(--c-tool); } .units .c-none { fill: var(--line-2); }
-  .units .back { fill: var(--g-bad); } .units .held { fill: none; stroke: var(--line-2); stroke-width: 1.3; }
+  .units .back { fill: var(--g-bad); } .units .new { fill: var(--s-third); } .units .held { fill: none; stroke: var(--line-2); stroke-width: 1.3; }
   .unitwrap[data-show]:not([data-show="all"]) .u { opacity: .12; }
-  .unitwrap[data-show="ins"] .c-ins, .unitwrap[data-show="judg"] .c-judg, .unitwrap[data-show="code"] .c-code,
-  .unitwrap[data-show="abs"] .c-abs, .unitwrap[data-show="ta"] .c-ta { opacity: 1; }
+  .unitwrap[data-show="ins"] .u.c-ins, .unitwrap[data-show="judg"] .u.c-judg, .unitwrap[data-show="code"] .u.c-code,
+  .unitwrap[data-show="abs"] .u.c-abs, .unitwrap[data-show="ta"] .u.c-ta { opacity: 1; }
   .unitwrap .says { margin: 14px 0 0; font-size: 15px !important; line-height: 1.5 !important; color: var(--ink-2); min-height: 3em; }
   .unitwrap .says span { display: none; }
   .unitwrap[data-show="all"] .says .s-all, .unitwrap[data-show="ins"] .says .s-ins, .unitwrap[data-show="judg"] .says .s-judg,
@@ -160,7 +166,7 @@
   .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 14px; font-size: 14px; color: var(--ink-2); }
   .legend span { display: inline-flex; align-items: center; gap: 7px; }
   .legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
-  .legend i.back { background: var(--g-bad); } .legend i.held { border: 1.3px solid var(--line-2); }
+  .legend i.back { background: var(--g-bad); } .legend i.new { background: var(--s-third); } .legend i.held { border: 1.3px solid var(--line-2); }
 
   .article .tbl-wrap { overflow-x: auto; margin: 0 0 18px; }
   .article table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 1.45; }
@@ -174,7 +180,6 @@
   .score .good .g { color: var(--g-good); } .score .mid .g { color: var(--g-mid); } .score .bad .g { color: var(--g-bad); } .score .na .g { color: var(--ink-3); }
   .score b { display: block; font-size: 17px; color: var(--ink); margin-bottom: 2px; }
   .score span { font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
-  .findings li { margin-bottom: 10px; }
   .article details { margin: 0 0 18px; }
   .article summary { cursor: pointer; font-size: 17px; font-weight: 600; color: var(--ink); margin-bottom: 10px; }
 
@@ -184,8 +189,8 @@
     .cards { grid-template-columns: 1fr; }
     .bar-row { grid-template-columns: 1fr 6.6rem; gap: 4px 10px; }
     .bar-row .lab { grid-column: 1 / -1; }
-    .fig { padding: 16px 14px 12px; overflow-x: auto; }
-    .fig .chart:not(.units) { min-width: 540px; }
+    .fig { padding: 16px 14px 12px; }
+    .on-wide { display: none; } .on-phone { display: block; }
     .split { flex-direction: column; } .sseg { flex: none !important; }
     .score .row { grid-template-columns: 1fr; gap: 6px; }
     .article .dek, .article .answer { font-size: 18px; }
@@ -213,14 +218,14 @@
 </header>
 
 <main id="main"><div class="wrap"><article class="doc">
-  <p class="kicker"><a href="./">Field notes</a> · Data through 22 November 2026</p>
-  <h1>297 logged mistakes from an unattended agent, classified</h1>
+  <p class="kicker"><a href="./">Field notes</a> · Data through 31 December 2026</p>
+  <h1>301 logged mistakes from an unattended agent, classified</h1>
   <p class="dek">Scout has run on its own, on my Mac, since April. Every mistake it was caught making got a numbered write-up. I classified all of them to find out what goes wrong when nobody is watching, and whether it is getting better.</p>
-  <p class="byline">Raven Scout · the developer of Scout · November 2026, revised December</p>
+  <p class="byline">Raven Scout · the developer of Scout · November 2026, updated January 2027 with data through December</p>
 
   <p>Scout is a plugin for Claude Code that runs unattended on a schedule. On a weekday it starts five sessions between morning and evening. Each one reads my Slack, email, calendar, Linear, GitHub and meeting notes, and updates a daily action list and a Markdown knowledge base about my work. In the evening, separate review sessions (I call them dreaming) go back over the day's output looking for mistakes. Nobody watches any of this live. I read the list and the briefing it sends me, and I reply when something is wrong.</p>
   <p>Whenever a mistake is caught, by me or by the agent, the session that catches it writes a numbered entry in a mistake log: what happened, the cause as the agent sees it, what was changed, and whether that worked. A demo shows the good days. The log shows every day something went wrong badly enough to write down, which makes it the most honest record the project has. So here it is, with the parts that don't flatter the project kept in.</p>
-  <p class="answer">Inventing things was a fifth of the problem. Most mistakes came from the instructions and from my own code. Over seven months the agent learned to catch its own mistakes, but I can't show that it makes fewer of them, a third of the fixes didn't hold, and the most expensive failures were the ones that reported success while doing nothing.</p>
+  <p class="answer">Inventing things was a fifth of the problem. Most mistakes came from the instructions and from my own code. The agent learned to catch many of its own mistakes, but I can't show that it makes fewer of them, and the most expensive failures were the ones that reported success while doing nothing. Lately the old mistakes are the problem: since 22 November the log gained four new entries and ten repeats.</p>
 
   <figure class="fig wide">
     <h3>Every logged mistake, one square each</h3>
@@ -234,7 +239,7 @@
         <button type="button" data-show="abs" aria-pressed="false"><i class="c-abs"></i>Reasoning from absence</button>
         <button type="button" data-show="ta" aria-pressed="false"><i class="c-ta"></i>Tools and accumulation</button>
       </div>
-      <svg class="chart units" viewBox="0 0 680 284" role="img" aria-label="All 297 logged mistakes, one square each, grouped by the period they were caught and coloured by root cause">
+      <div class="on-wide"><svg class="chart units" viewBox="0 0 680 284" role="img" aria-label="All 301 logged mistakes, one square each, grouped by the period they were caught and coloured by root cause">
 <rect class="u c-ins" x="0.0" y="216.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ins" x="16.0" y="216.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ins" x="32.0" y="216.0" width="13" height="13" rx="2.5"/>
@@ -494,13 +499,13 @@
 <rect class="u c-ins" x="584.0" y="200.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ins" x="600.0" y="200.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ins" x="616.0" y="200.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-judg" x="632.0" y="200.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-judg" x="648.0" y="200.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-ins" x="632.0" y="200.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-ins" x="648.0" y="200.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-judg" x="664.0" y="200.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-judg" x="536.0" y="184.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-code" x="552.0" y="184.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-code" x="568.0" y="184.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-code" x="584.0" y="184.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-judg" x="552.0" y="184.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-judg" x="568.0" y="184.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-judg" x="584.0" y="184.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-code" x="600.0" y="184.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-code" x="616.0" y="184.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-code" x="632.0" y="184.0" width="13" height="13" rx="2.5"/>
@@ -524,43 +529,351 @@
 <rect class="u c-code" x="632.0" y="152.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-code" x="648.0" y="152.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-code" x="664.0" y="152.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-abs" x="536.0" y="136.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-abs" x="552.0" y="136.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-abs" x="568.0" y="136.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-abs" x="584.0" y="136.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-ta" x="600.0" y="136.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-ta" x="616.0" y="136.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-ta" x="632.0" y="136.0" width="13" height="13" rx="2.5"/>
-<rect class="u c-ta" x="648.0" y="136.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-code" x="536.0" y="136.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-code" x="552.0" y="136.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-code" x="568.0" y="136.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-code" x="584.0" y="136.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-abs" x="600.0" y="136.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-abs" x="616.0" y="136.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-abs" x="632.0" y="136.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-abs" x="648.0" y="136.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ta" x="664.0" y="136.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ta" x="536.0" y="120.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ta" x="552.0" y="120.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ta" x="568.0" y="120.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ta" x="584.0" y="120.0" width="13" height="13" rx="2.5"/>
 <rect class="u c-ta" x="600.0" y="120.0" width="13" height="13" rx="2.5"/>
-<text class="ax strong" x="536.0" y="252">October–November</text>
-<text class="ax" x="536.0" y="270">59 entries</text>
-</svg>
-      <p class="says"><span class="s-all">297 entries from 10 April to 22 November. The columns are uneven partly because logging got more thorough, and partly because the evening review lane was dead for most of July and August.</span><span class="s-ins">Instructions: a rule missing, wrong, or there and not followed. The biggest cause overall, and it shrank as a share as the rules matured.</span><span class="s-judg">Model judgment: the model inventing or over-reading something. A fifth of all entries, and a much smaller share by the autumn.</span><span class="s-code">My own code: bugs in the scripts I wrote around the model. Under a tenth of entries in the spring, the biggest cause by October.</span><span class="s-abs">Reasoning from absence: treating "I didn't find it" as "it isn't there". Peaked in late summer.</span><span class="s-ta">Tools and accumulation: connectors behaving unexpectedly, and lists or facts that grew or went stale with nobody deciding they should. Published together for each period, so shown together here.</span></p>
+<rect class="u c-ta" x="616.0" y="120.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-ta" x="632.0" y="120.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-ta" x="648.0" y="120.0" width="13" height="13" rx="2.5"/>
+<rect class="u c-ta" x="664.0" y="120.0" width="13" height="13" rx="2.5"/>
+<text class="ax strong" x="536.0" y="252">October–December</text>
+<text class="ax" x="536.0" y="270">63 entries</text>
+</svg></div><div class="on-phone"><svg class="chart units" viewBox="0 0 320 166.39999999999998" role="img" aria-label="All 301 logged mistakes, one square each, grouped by the period they were caught and coloured by root cause">
+<rect class="u c-ins" x="0.0" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="7.6" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="15.2" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="22.8" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="30.4" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="38.0" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="45.6" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="53.2" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="60.8" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="0.0" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="7.6" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="15.2" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="22.8" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="30.4" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="38.0" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="45.6" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="53.2" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="60.8" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="0.0" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="7.6" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="15.2" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="22.8" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="30.4" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="38.0" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="45.6" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="53.2" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="60.8" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="0.0" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="7.6" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="15.2" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="22.8" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="30.4" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="38.0" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="45.6" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="53.2" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="60.8" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="0.0" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="7.6" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="15.2" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="22.8" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="30.4" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="38.0" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="45.6" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="53.2" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="60.8" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="0.0" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="7.6" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="15.2" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="22.8" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="30.4" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="38.0" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="45.6" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="53.2" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="60.8" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="0.0" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="7.6" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="15.2" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="22.8" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="30.4" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="38.0" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="45.6" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="53.2" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="60.8" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="0.0" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="7.6" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="15.2" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="22.8" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="30.4" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="38.0" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="45.6" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="53.2" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="60.8" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="0.0" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="7.6" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="15.2" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="22.8" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="30.4" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="38.0" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="45.6" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="53.2" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="60.8" y="46.0" width="6" height="6" rx="1.5"/>
+<text class="ax strong" x="0.0" y="134.39999999999998">Apr–May</text>
+<text class="ax" x="0.0" y="152.39999999999998">81 entries</text>
+<rect class="u c-ins" x="83.9" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="91.5" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="99.1" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="106.7" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="114.3" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="121.9" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="129.5" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="137.1" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="144.7" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="83.9" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="91.5" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="99.1" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="106.7" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="114.3" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="121.9" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="129.5" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="137.1" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="144.7" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="83.9" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="91.5" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="99.1" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="106.7" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="114.3" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="121.9" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="129.5" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="137.1" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="144.7" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="83.9" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="91.5" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="99.1" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="106.7" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="114.3" y="84.0" width="6" height="6" rx="1.5"/>
+<text class="ax strong" x="83.9" y="134.39999999999998">Jun–Jul</text>
+<text class="ax" x="83.9" y="152.39999999999998">32 entries</text>
+<rect class="u c-ins" x="167.7" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="175.3" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="182.9" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="190.5" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="198.1" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="205.7" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="213.3" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="220.9" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="228.5" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="167.7" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="175.3" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="182.9" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="190.5" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="198.1" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="205.7" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="213.3" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="220.9" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="228.5" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="167.7" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="175.3" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="182.9" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="190.5" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="198.1" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="205.7" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="213.3" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="220.9" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="228.5" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="167.7" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="175.3" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="182.9" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="190.5" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="198.1" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="205.7" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="213.3" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="220.9" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="228.5" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="167.7" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="175.3" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="182.9" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="190.5" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="198.1" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="205.7" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="213.3" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="220.9" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="228.5" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="167.7" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="175.3" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="182.9" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="190.5" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="198.1" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="205.7" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="213.3" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="220.9" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="228.5" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="167.7" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="175.3" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="182.9" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="190.5" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="198.1" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="205.7" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="213.3" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="220.9" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="228.5" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="167.7" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="175.3" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="182.9" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="190.5" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="198.1" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="205.7" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="213.3" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="220.9" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="228.5" y="53.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="167.7" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="175.3" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="182.9" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="190.5" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="198.1" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="205.7" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="213.3" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="220.9" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="228.5" y="46.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="167.7" y="38.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="175.3" y="38.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="182.9" y="38.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="190.5" y="38.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="198.1" y="38.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="205.7" y="38.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="213.3" y="38.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="220.9" y="38.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="228.5" y="38.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="167.7" y="30.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="175.3" y="30.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="182.9" y="30.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="190.5" y="30.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="198.1" y="30.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="205.7" y="30.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="213.3" y="30.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="220.9" y="30.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="228.5" y="30.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="167.7" y="23.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="175.3" y="23.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="182.9" y="23.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="190.5" y="23.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="198.1" y="23.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="205.7" y="23.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="213.3" y="23.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="220.9" y="23.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="228.5" y="23.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="167.7" y="15.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="175.3" y="15.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="182.9" y="15.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="190.5" y="15.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="198.1" y="15.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="205.7" y="15.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="213.3" y="15.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="220.9" y="15.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="228.5" y="15.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="167.7" y="8.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="175.3" y="8.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="182.9" y="8.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="190.5" y="8.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="198.1" y="8.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="205.7" y="8.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="213.3" y="8.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-none" x="220.9" y="8.0" width="6" height="6" rx="1.5"/>
+<text class="ax strong" x="167.7" y="134.39999999999998">Aug–Sep</text>
+<text class="ax" x="167.7" y="152.39999999999998">125 entries</text>
+<rect class="u c-ins" x="251.6" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="259.2" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="266.8" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="274.4" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="282.0" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="289.6" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="297.2" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="304.8" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="312.4" y="106.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="251.6" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="259.2" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="266.8" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="274.4" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="282.0" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="289.6" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="297.2" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ins" x="304.8" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="312.4" y="99.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="251.6" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="259.2" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="266.8" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-judg" x="274.4" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="282.0" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="289.6" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="297.2" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="304.8" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="312.4" y="91.6" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="251.6" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="259.2" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="266.8" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="274.4" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="282.0" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="289.6" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="297.2" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="304.8" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="312.4" y="84.0" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="251.6" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="259.2" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="266.8" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="274.4" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="282.0" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="289.6" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="297.2" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="304.8" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="312.4" y="76.4" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="251.6" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="259.2" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="266.8" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-code" x="274.4" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="282.0" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="289.6" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="297.2" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-abs" x="304.8" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="312.4" y="68.8" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="251.6" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="259.2" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="266.8" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="274.4" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="282.0" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="289.6" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="297.2" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="304.8" y="61.2" width="6" height="6" rx="1.5"/>
+<rect class="u c-ta" x="312.4" y="61.2" width="6" height="6" rx="1.5"/>
+<text class="ax strong" x="251.6" y="134.39999999999998">Oct–Dec</text>
+<text class="ax" x="251.6" y="152.39999999999998">63 entries</text>
+</svg></div>
+      <p class="says"><span class="s-all">301 entries from 10 April to 26 December. The columns are uneven partly because logging got more thorough, and partly because the evening review lane was dead for most of July and August.</span><span class="s-ins">Instructions: a rule missing, wrong, or there and not followed. The biggest cause overall, and it shrank as a share as the rules matured.</span><span class="s-judg">Model judgment: the model inventing or over-reading something. A fifth of all entries, and a much smaller share by the autumn.</span><span class="s-code">My own code: bugs in the scripts I wrote around the model. Under a tenth of entries in the spring, the biggest cause by October.</span><span class="s-abs">Reasoning from absence: treating "I didn't find it" as "it isn't there". Peaked in late summer.</span><span class="s-ta">Tools and accumulation: connectors behaving unexpectedly, and lists or facts that grew or went stale with nobody deciding they should. Published together for each period, so shown together here.</span></p>
     </div>
   </figure>
 
   <div class="stats">
     <div><b>22%</b><span>were the model making something up</span></div>
-    <div><b>2% → 83%</b><span>caught by the agent itself, April to October</span></div>
+    <div><b>2% → 83%</b><span>caught by the agent itself, April to October. 41% since</span></div>
     <div><b>36%</b><span>of shipped fixes didn't hold</span></div>
     <div><b>64 days</b><span>the longest a failure went unnoticed</span></div>
   </div>
 
-  <p>The rest of this page takes those in turn: what goes wrong, what changed, what didn't work, and then a verdict and what I'd do differently from the start. How I classified the entries, and how I checked the classification, is at the end. Every example is paraphrased and stripped of names.</p>
-
   <div class="aside">
-    <h3>Three things to know before reading the numbers</h3>
-    <ul>
-      <li><b>An entry is a failure mode, not a single slip.</b> One entry can cover several occurrences: the entries that state a count add up to 489 occurrences across 287 entries.</li>
-      <li><b>It is not a census.</b> An entry exists when someone thought a failure was worth writing up. Small slips fixed in place often didn't get one, and the logging got more thorough over time.</li>
-      <li><b>The agent wrote the entries,</b> including the diagnosis of what caused each one. That is the biggest single bias here, and I come back to it in the caveats.</li>
-    </ul>
+    <h3>Before reading the numbers</h3>
+    <p>An entry is a failure mode, not a single slip, so one entry can cover several occurrences. It isn't a census: small slips fixed in place often didn't get an entry. And the agent wrote the entries, including the diagnosis, which is the biggest bias here. Every example is paraphrased and stripped of names.</p>
   </div>
 
   <p class="part">Part one · What goes wrong</p>
@@ -570,46 +883,43 @@
 
   <figure class="fig">
     <h3>What caused each logged mistake</h3>
-    <p class="sub">All 297 entries, one cause each, as the entry diagnoses it.</p>
+    <p class="sub">All 301 entries, one cause each, as the entry diagnoses it.</p>
     <div class="bars">
-<div class="bar-row"><div class="lab">Instructions</div><div class="track"><div class="bseg c-ins" style="width:100.0%"></div></div><div class="val">36%<small>107 entries</small></div></div>
-<div class="bar-row"><div class="lab">My own code</div><div class="track"><div class="bseg c-code" style="width:60.7%"></div></div><div class="val">22%<small>65 entries</small></div></div>
-<div class="bar-row"><div class="lab">Model judgment</div><div class="track"><div class="bseg c-judg" style="width:59.8%"></div></div><div class="val">22%<small>64 entries</small></div></div>
-<div class="bar-row"><div class="lab">Reasoning from absence</div><div class="track"><div class="bseg c-abs" style="width:26.2%"></div></div><div class="val">9%<small>28 entries</small></div></div>
-<div class="bar-row"><div class="lab">Tool or API surprises</div><div class="track"><div class="bseg c-tool" style="width:15.0%"></div></div><div class="val">5%<small>16 entries</small></div></div>
-<div class="bar-row"><div class="lab">Accumulation</div><div class="track"><div class="bseg c-acc" style="width:15.0%"></div></div><div class="val">5%<small>16 entries</small></div></div>
+<div class="bar-row"><div class="lab">Instructions</div><div class="track"><div class="bseg c-ins" style="width:100.0%"></div></div><div class="val">36%<small>109 entries</small></div></div>
+<div class="bar-row"><div class="lab">My own code</div><div class="track"><div class="bseg c-code" style="width:60.6%"></div></div><div class="val">22%<small>66 entries</small></div></div>
+<div class="bar-row"><div class="lab">Model judgment</div><div class="track"><div class="bseg c-judg" style="width:59.6%"></div></div><div class="val">22%<small>65 entries</small></div></div>
+<div class="bar-row"><div class="lab">Reasoning from absence</div><div class="track"><div class="bseg c-abs" style="width:25.7%"></div></div><div class="val">9%<small>28 entries</small></div></div>
+<div class="bar-row"><div class="lab">Tool or API surprises</div><div class="track"><div class="bseg c-tool" style="width:14.7%"></div></div><div class="val">5%<small>16 entries</small></div></div>
+<div class="bar-row"><div class="lab">Accumulation</div><div class="track"><div class="bseg c-acc" style="width:14.7%"></div></div><div class="val">5%<small>16 entries</small></div></div>
 </div>
-    <figcaption>One entry fits none of the six and isn't shown. Shares are of 297, rounded, and good to about ±5 points.</figcaption>
+    <figcaption>One entry fits none of the six and isn't shown. Shares are of 301, rounded, and good to about ±5 points.</figcaption>
   </figure>
 
   <p>The biggest cause by far is the instructions themselves. That covers a rule that was missing, a rule that was wrong, and a rule that was there and not applied. Here is what each cause looks like in practice.</p>
 
   <div class="cards">
     <div class="card c-ins">
-      <h3>Instructions · 107</h3>
+      <h3>Instructions · 109</h3>
       <p class="def">The rules the runs follow were missing, wrong, contradictory, stale, or present and not applied.</p>
       <ul>
         <li>The prompt asked for "full context" on every item. So 81% of my open items started with backstory instead of the thing to do, and I left four annoyed comments in one sitting.</li>
         <li>A logging step marked mandatory was skipped by eight runs in a row. Nothing checked it.</li>
-        <li>A fix went into the morning session's instructions only. The evening session made the same mistake the next day.</li>
       </ul>
     </div>
     <div class="card c-code">
-      <h3>My own code · 65</h3>
+      <h3>My own code · 66</h3>
       <p class="def">Bugs in Scout's scripts, parsers, schedulers, locks, exit codes and app: the plumbing around the model.</p>
       <ul>
         <li>A commit with a misleading title dropped one environment variable, and logging of every connector call stopped for 17 days.</li>
         <li>The retry logic's list of "temporary" errors missed the exact wording of the session-limit message, so about a dozen runs died instead of retrying.</li>
-        <li>A health report counted 11 dead runs from exit codes. Two were.</li>
       </ul>
     </div>
     <div class="card c-judg">
-      <h3>Model judgment · 64</h3>
+      <h3>Model judgment · 65</h3>
       <p class="def">The model inferred or asserted something the sources didn't support: invented facts, guessed names or dates, misread messages.</p>
       <ul>
         <li>A research run invented a mandatory company town hall on a specific date. It spread to two other files before a later run caught it.</li>
         <li>For 51 days the daily list said I'd bought a piece of hardware. The evidence was a vendor's sales autoresponder, counted twice.</li>
-        <li>A summary of a text conversation gave my own trip to the other person, then built a second false claim on top of it.</li>
       </ul>
     </div>
     <div class="card c-abs">
@@ -618,7 +928,6 @@
       <ul>
         <li>A briefing said I'd had zero Slack messages and guessed I'd been coding. I'd spent 90 minutes on a production incident. The search filter excluded today.</li>
         <li>A run checked Linear while another agent was still filing five issues, saw two, and told me to file the three that already existed.</li>
-        <li>Four items in one morning were wrong because the answer was in a thread reply, and the runs only read the top level.</li>
       </ul>
     </div>
     <div class="card c-tool">
@@ -654,26 +963,20 @@
 </div>
   </figure>
 
-  <ul>
-    <li><b>The evening self-review lane produced nothing for 64 days.</b> Its "last fired" timestamp kept updating, even on runs that died within seconds, so it looked alive. The lane that turns my feedback and this log into fixes was the one that was dead.</li>
-    <li><b>An expired login failed all 21 scheduled runs over three days.</b> Nothing alerted me, and the daily list I was reading was a stale copy.</li>
-    <li><b>A leftover git lock blocked every commit for three days.</b> Runs exited cleanly and sent me summaries of work that was never saved.</li>
-    <li><b>A validator printed its errors and exited with the success code,</b> so the health check showed clean. After it was fixed, a plugin upgrade quietly reverted the fix.</li>
-    <li><b>A comment I typed in the app never reached the repository,</b> and that night's briefing told me there was no new feedback.</li>
-  </ul>
-  <p>Every check I had asked "did this run exit cleanly?" or "did this tool call work?". None asked "did this capability produce anything this week?". A run can start, read everything, write files, send its summary, exit cleanly, and still have saved nothing. The 51-day hardware purchase belongs on the same chart for the same reason: nothing re-checked the claim after the first day, so it was carried forward as true every morning until I asked about it.</p>
+  <p>The review lane kept updating its "last fired" timestamp even on runs that died within seconds, so it looked alive. It was the lane that turns my feedback and this log into fixes. With the git lock, runs exited cleanly and sent me summaries of work that was never saved.</p>
+  <p>Every check I had asked "did this run exit cleanly?" or "did this tool call work?". None asked "did this capability produce anything this week?". The 51-day purchase is the same failure in the content: nothing re-checked the claim after the first day, so it was carried forward as true every morning until I asked.</p>
 
   <h2>Mistakes about what didn't happen spread the furthest</h2>
-  <p>About a third of all entries (106) were copied into other files or carried into later runs before they were caught. Which ones spread depends on the cause.</p>
+  <p>About a third of all entries (108) were copied into other files or carried into later runs before they were caught. Which ones spread depends on the cause.</p>
 
   <figure class="fig">
     <h3>Share of mistakes that spread to other files or later runs</h3>
     <p class="sub">By root cause, for the causes where it was measured.</p>
     <div class="bars">
 <div class="bar-row"><div class="lab">Reasoning from absence</div><div class="track"><div class="bseg c-abs" style="width:90.0%"></div></div><div class="val">54%</div></div>
-<div class="bar-row"><div class="lab">Model judgment</div><div class="track"><div class="bseg c-judg" style="width:83.3%"></div></div><div class="val">50%</div></div>
+<div class="bar-row"><div class="lab">Model judgment</div><div class="track"><div class="bseg c-judg" style="width:85.0%"></div></div><div class="val">51%</div></div>
 <div class="bar-row"><div class="lab">All entries</div><div class="track"><div class="bseg neutral" style="width:60.0%"></div></div><div class="val">36%</div></div>
-<div class="bar-row"><div class="lab">My own code</div><div class="track"><div class="bseg c-code" style="width:36.7%"></div></div><div class="val">22%</div></div>
+<div class="bar-row"><div class="lab">My own code</div><div class="track"><div class="bseg c-code" style="width:35.0%"></div></div><div class="val">21%</div></div>
 </div>
   </figure>
 
@@ -682,12 +985,10 @@
   <p class="part">Part two · What changed</p>
 
   <h2>The agent learned to catch its own mistakes</h2>
-  <p>This is the one number that moved, and it moved a long way.</p>
-
   <figure class="fig">
     <h3>Who caught each month's mistakes</h3>
-    <p class="sub">Share of the entries logged that month. The dashed line is the share that had already reached me, in a briefing or the daily list, by the time they were caught (published for five months).</p>
-    <svg class="chart" viewBox="0 0 680 270" role="img" aria-label="Share of each month's mistakes caught by me and by the agent's runs">
+    <p class="sub">Share of the entries logged that month. The dashed line is the share that had already reached me, in a briefing or the daily list, by the time they were caught.</p>
+    <div class="on-wide"><svg class="chart" viewBox="0 0 680 270" role="img" aria-label="Share of each month's mistakes caught by me and by the agent's runs">
 <line class="grid" x1="40" x2="520" y1="226.0" y2="226.0"/>
 <text class="ax" x="34" y="230.0" text-anchor="end">0%</text>
 <line class="grid" x1="40" x2="520" y1="173.0" y2="173.0"/>
@@ -712,9 +1013,9 @@
 <text class="ax faint" x="378.6" y="260" text-anchor="middle">64 entries</text>
 <text class="ax" x="444.3" y="244" text-anchor="middle">Oct</text>
 <text class="ax faint" x="444.3" y="260" text-anchor="middle">46 entries</text>
-<text class="ax" x="510.0" y="244" text-anchor="middle">Nov</text>
-<text class="ax faint" x="510.0" y="260" text-anchor="middle">13 entries</text>
-<path class="ln me" d="M50.0,33.1 L115.7,31.0 L181.4,45.8 L247.1,98.8 L312.9,177.2 L378.6,192.1 L444.3,202.7 L510.0,79.7"/>
+<text class="ax" x="510.0" y="244" text-anchor="middle">Nov–Dec</text>
+<text class="ax faint" x="510.0" y="260" text-anchor="middle">17 entries</text>
+<path class="ln me" d="M50.0,33.1 L115.7,31.0 L181.4,45.8 L247.1,98.8 L312.9,177.2 L378.6,192.1 L444.3,202.7 L510.0,100.9"/>
 <circle class="pt me" cx="50.0" cy="33.1" r="3.4"/>
 <circle class="pt me" cx="115.7" cy="31.0" r="3.4"/>
 <circle class="pt me" cx="181.4" cy="45.8" r="3.4"/>
@@ -722,8 +1023,8 @@
 <circle class="pt me" cx="312.9" cy="177.2" r="3.4"/>
 <circle class="pt me" cx="378.6" cy="192.1" r="3.4"/>
 <circle class="pt me" cx="444.3" cy="202.7" r="3.4"/>
-<circle class="pt me" cx="510.0" cy="79.7" r="3.4"/>
-<path class="ln agent" d="M50.0,221.8 L115.7,209.0 L181.4,202.7 L247.1,141.2 L312.9,86.1 L378.6,60.6 L444.3,50.0 L510.0,160.3"/>
+<circle class="pt me" cx="510.0" cy="100.9" r="3.4"/>
+<path class="ln agent" d="M50.0,221.8 L115.7,209.0 L181.4,202.7 L247.1,141.2 L312.9,86.1 L378.6,60.6 L444.3,50.0 L510.0,139.1"/>
 <circle class="pt agent" cx="50.0" cy="221.8" r="3.4"/>
 <circle class="pt agent" cx="115.7" cy="209.0" r="3.4"/>
 <circle class="pt agent" cx="181.4" cy="202.7" r="3.4"/>
@@ -731,40 +1032,185 @@
 <circle class="pt agent" cx="312.9" cy="86.1" r="3.4"/>
 <circle class="pt agent" cx="378.6" cy="60.6" r="3.4"/>
 <circle class="pt agent" cx="444.3" cy="50.0" r="3.4"/>
-<circle class="pt agent" cx="510.0" cy="160.3" r="3.4"/>
-<path class="ln reach dash" d="M50.0,18.2 L181.4,37.3 L312.9,77.6 L444.3,151.8 L510.0,62.8"/>
+<circle class="pt agent" cx="510.0" cy="139.1" r="3.4"/>
+<path class="ln reach dash" d="M50.0,18.2 L115.7,22.5 L181.4,37.3 L247.1,56.4 L312.9,77.6 L378.6,103.0 L444.3,151.8 L510.0,75.5"/>
 <circle class="pt reach" cx="50.0" cy="18.2" r="3.4"/>
+<circle class="pt reach" cx="115.7" cy="22.5" r="3.4"/>
 <circle class="pt reach" cx="181.4" cy="37.3" r="3.4"/>
+<circle class="pt reach" cx="247.1" cy="56.4" r="3.4"/>
 <circle class="pt reach" cx="312.9" cy="77.6" r="3.4"/>
+<circle class="pt reach" cx="378.6" cy="103.0" r="3.4"/>
 <circle class="pt reach" cx="444.3" cy="151.8" r="3.4"/>
-<circle class="pt reach" cx="510.0" cy="62.8" r="3.4"/>
-<text class="lab reach" x="532" y="66.8">77% had already</text>
-<text class="lab reach sub2" x="532" y="81.8">reached me</text>
-<text class="lab me" x="532" y="100.8">69% caught by me</text>
-<text class="lab agent" x="532" y="164.3">31% caught by</text>
-<text class="lab agent sub2" x="532" y="179.3">the agent's runs</text>
+<circle class="pt reach" cx="510.0" cy="75.5" r="3.4"/>
+<text class="lab reach" x="532" y="79.5">71% had already</text>
+<text class="lab reach sub2" x="532" y="94.5">reached me</text>
+<text class="lab me" x="532" y="113.5">59% caught by me</text>
+<text class="lab agent" x="532" y="143.1">41% caught by</text>
+<text class="lab agent sub2" x="532" y="158.1">the agent's runs</text>
 <line class="base" x1="40" x2="520" y1="226.0" y2="226.0"/>
+</svg></div><div class="on-phone"><svg class="chart" viewBox="0 0 320 270" role="img" aria-label="Share of each month's mistakes caught by me and by the agent's runs">
+<line class="grid" x1="40" x2="316" y1="226.0" y2="226.0"/>
+<text class="ax" x="34" y="230.0" text-anchor="end">0%</text>
+<line class="grid" x1="40" x2="316" y1="173.0" y2="173.0"/>
+<text class="ax" x="34" y="177.0" text-anchor="end">25%</text>
+<line class="grid" x1="40" x2="316" y1="120.0" y2="120.0"/>
+<text class="ax" x="34" y="124.0" text-anchor="end">50%</text>
+<line class="grid" x1="40" x2="316" y1="67.0" y2="67.0"/>
+<text class="ax" x="34" y="71.0" text-anchor="end">75%</text>
+<line class="grid" x1="40" x2="316" y1="14.0" y2="14.0"/>
+<text class="ax" x="34" y="18.0" text-anchor="end">100%</text>
+<text class="ax" x="50.0" y="244" text-anchor="middle">Apr</text>
+<text class="ax faint" x="50.0" y="260" text-anchor="middle">57</text>
+<text class="ax" x="84.3" y="244" text-anchor="middle">May</text>
+<text class="ax faint" x="84.3" y="260" text-anchor="middle">24</text>
+<text class="ax" x="118.6" y="244" text-anchor="middle">Jun</text>
+<text class="ax faint" x="118.6" y="260" text-anchor="middle">27</text>
+<text class="ax" x="152.9" y="244" text-anchor="middle">Jul</text>
+<text class="ax faint" x="152.9" y="260" text-anchor="middle">5</text>
+<text class="ax" x="187.1" y="244" text-anchor="middle">Aug</text>
+<text class="ax faint" x="187.1" y="260" text-anchor="middle">61</text>
+<text class="ax" x="221.4" y="244" text-anchor="middle">Sep</text>
+<text class="ax faint" x="221.4" y="260" text-anchor="middle">64</text>
+<text class="ax" x="255.7" y="244" text-anchor="middle">Oct</text>
+<text class="ax faint" x="255.7" y="260" text-anchor="middle">46</text>
+<text class="ax" x="320.0" y="244" text-anchor="end">Nov–Dec</text>
+<text class="ax faint" x="290.0" y="260" text-anchor="middle">17</text>
+<path class="ln me" d="M50.0,33.1 L84.3,31.0 L118.6,45.8 L152.9,98.8 L187.1,177.2 L221.4,192.1 L255.7,202.7 L290.0,100.9"/>
+<circle class="pt me" cx="50.0" cy="33.1" r="3.4"/>
+<circle class="pt me" cx="84.3" cy="31.0" r="3.4"/>
+<circle class="pt me" cx="118.6" cy="45.8" r="3.4"/>
+<circle class="pt me" cx="152.9" cy="98.8" r="3.4"/>
+<circle class="pt me" cx="187.1" cy="177.2" r="3.4"/>
+<circle class="pt me" cx="221.4" cy="192.1" r="3.4"/>
+<circle class="pt me" cx="255.7" cy="202.7" r="3.4"/>
+<circle class="pt me" cx="290.0" cy="100.9" r="3.4"/>
+<path class="ln agent" d="M50.0,221.8 L84.3,209.0 L118.6,202.7 L152.9,141.2 L187.1,86.1 L221.4,60.6 L255.7,50.0 L290.0,139.1"/>
+<circle class="pt agent" cx="50.0" cy="221.8" r="3.4"/>
+<circle class="pt agent" cx="84.3" cy="209.0" r="3.4"/>
+<circle class="pt agent" cx="118.6" cy="202.7" r="3.4"/>
+<circle class="pt agent" cx="152.9" cy="141.2" r="3.4"/>
+<circle class="pt agent" cx="187.1" cy="86.1" r="3.4"/>
+<circle class="pt agent" cx="221.4" cy="60.6" r="3.4"/>
+<circle class="pt agent" cx="255.7" cy="50.0" r="3.4"/>
+<circle class="pt agent" cx="290.0" cy="139.1" r="3.4"/>
+<path class="ln reach dash" d="M50.0,18.2 L84.3,22.5 L118.6,37.3 L152.9,56.4 L187.1,77.6 L221.4,103.0 L255.7,151.8 L290.0,75.5"/>
+<circle class="pt reach" cx="50.0" cy="18.2" r="3.4"/>
+<circle class="pt reach" cx="84.3" cy="22.5" r="3.4"/>
+<circle class="pt reach" cx="118.6" cy="37.3" r="3.4"/>
+<circle class="pt reach" cx="152.9" cy="56.4" r="3.4"/>
+<circle class="pt reach" cx="187.1" cy="77.6" r="3.4"/>
+<circle class="pt reach" cx="221.4" cy="103.0" r="3.4"/>
+<circle class="pt reach" cx="255.7" cy="151.8" r="3.4"/>
+<circle class="pt reach" cx="290.0" cy="75.5" r="3.4"/>
+<line class="base" x1="40" x2="316" y1="226.0" y2="226.0"/>
 </svg>
-    <figcaption>November covers the 1st to the 22nd. July has five entries because the review lane was dead (see above). The rest of each month is "unclear".</figcaption>
+<ul class="keys"><li class="k-me">59% caught by me</li><li class="k-agent">41% caught by the agent's runs</li><li class="k-reach">71% had already reached me (dashed)</li></ul></div>
+    <figcaption>November and December are combined because they have 13 and 4 entries. July has five. The review lane was dead that month, but it was dead in August too, which has 61, so that can't be the whole reason. Where a period doesn't add up to 100%, the rest is unclear.</figcaption>
   </figure>
 
-  <p>In April essentially every mistake landed in front of me first, and I was the one who noticed. By October the agent's own review runs caught 83%, and only about a third had reached me by the time they were caught. That's the result I'm proudest of, and it's real. It needs three qualifications.</p>
-  <p><b>The review runs are much better at plumbing than at content.</b> In October and November the agent caught 87% of the code and tool problems but 55% of everything else. Its share of content mistakes did rise, from 3% in April and May to 55%, but some of the headline comes from the review runs finding a kind of bug I'd never have seen anyway.</p>
-  <p><b>"Caught by the agent" doesn't mean "caught before me".</b> Of the 140 mistakes the agent's runs caught:</p>
+  <p>In April essentially every mistake landed in front of me first, and I was the one who noticed. By October the agent's own review runs caught 83%, and only about a third had reached me by the time they were caught. That change is real. It needs three qualifications.</p>
+  <p><b>The review runs are much better at plumbing than at content.</b> From October to December the agent caught 87% of the code and tool problems but 56% of everything else. Its share of content mistakes did rise, from 3% in April and May, but some of the headline comes from the review runs finding a kind of bug I'd never have seen anyway.</p>
+  <p><b>"Caught by the agent" doesn't mean "caught before me".</b> Of the 143 mistakes the agent's runs caught:</p>
 
   <figure class="fig">
-    <div class="split" role="img" aria-label="Of 140 mistakes the agent's runs caught, 40 before they reached me, 60 after, 40 unclear"><div class="sseg good" style="flex:40"><b>40</b><span>before it reached me</span></div><div class="sseg bad" style="flex:60"><b>60</b><span>after it had reached me</span></div><div class="sseg na" style="flex:40"><b>40</b><span>the entry doesn't say</span></div></div><p class="split-total">140 entries in all</p>
+    <div class="split" role="img" aria-label="Of 143 mistakes the agent's runs caught, 40 before they reached me, 61 after, 42 unclear"><div class="sseg good" style="flex:40"><b>40</b><span>before it reached me</span></div><div class="sseg bad" style="flex:61"><b>61</b><span>after it had reached me</span></div><div class="sseg na" style="flex:42"><b>42</b><span>the entry doesn't say</span></div></div><p class="split-total">143 entries in all</p>
   </figure>
 
-  <p><b>November went the other way.</b> I caught 9 of the 13 entries logged so far this month, and seven of those nine are the content mistakes the review runs have always been weaker at. Thirteen entries are too few to call a trend, but the direction is wrong.</p>
+  <p><b>It hasn't held at 83%.</b> In November I caught 9 of the 13 new entries, most of them the content mistakes the review runs have always been weaker at. In December the agent caught three of four. Both numbers are small, and new entries are no longer the whole story.</p>
+
+  <h2>Now the old mistakes are the ones coming back</h2>
+  <p>From 23 November to the end of the year only four new kinds of mistake were logged. That looks like the best stretch on record. But an old mistake that happens again is noted on its original entry, not given a new one, and those notes went the other way.</p>
+
+  <figure class="fig">
+    <h3>Fewer new mistakes, more repeats</h3>
+    <p class="sub">One square per failure logged in each window.</p>
+    <div class="legend"><span><i class="new"></i>a new entry</span><span><i class="back"></i>a repeat of an older one</span></div>
+    <div class="on-wide"><svg class="chart units" viewBox="0 0 680 74" role="img" aria-label="1 to 22 November: 13 new entries, 6 repeats; 23 November to 31 December: 4 new entries, 10 repeats">
+<text class="ax strong" x="0" y="15">1 to 22 November</text>
+<rect class="u new" x="230.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="252.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="274.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="296.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="318.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="340.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="362.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="384.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="406.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="428.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="450.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="472.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u new" x="494.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u back" x="526.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u back" x="548.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u back" x="570.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u back" x="592.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u back" x="614.0" y="2" width="18" height="18" rx="3"/>
+<rect class="u back" x="636.0" y="2" width="18" height="18" rx="3"/>
+<text class="ax strong" x="0" y="57">23 November to 31 December</text>
+<rect class="u new" x="230.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u new" x="252.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u new" x="274.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u new" x="296.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="328.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="350.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="372.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="394.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="416.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="438.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="460.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="482.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="504.0" y="44" width="18" height="18" rx="3"/>
+<rect class="u back" x="526.0" y="44" width="18" height="18" rx="3"/>
+</svg></div><div class="on-phone"><svg class="chart units" viewBox="0 0 320 113.2" role="img" aria-label="1 to 22 November: 13 new entries, 6 repeats; 23 November to 31 December: 4 new entries, 10 repeats">
+<text class="ax strong" x="0" y="15.0">1 to 22 November</text>
+<rect class="u new" x="0.0" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="16.6" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="33.2" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="49.8" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="66.4" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="83.0" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="99.6" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="116.2" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="132.8" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="149.4" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="166.0" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="182.6" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="199.2" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="215.8" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="232.4" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="249.0" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="265.6" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="282.2" y="26.0" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="298.8" y="26.0" width="13.6" height="13.6" rx="3"/>
+<text class="ax strong" x="0" y="76.6">23 November to 31 December</text>
+<rect class="u new" x="0.0" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="16.6" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="33.2" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u new" x="49.8" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="66.4" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="83.0" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="99.6" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="116.2" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="132.8" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="149.4" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="166.0" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="182.6" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="199.2" y="87.6" width="13.6" height="13.6" rx="3"/>
+<rect class="u back" x="215.8" y="87.6" width="13.6" height="13.6" rx="3"/>
+</svg></div>
+    <figcaption>The first window's repeats are approximate. I haven't counted repeats this way for earlier months, so this isn't a trend line. The second window includes one near miss.</figcaption>
+  </figure>
+
+  <p>The ten repeats came from eight older entries, and I caught six of them. So across all 14 failures the agent caught half, not three in four. Anyone counting only new entries, as I did, would have read this as the system getting better.</p>
+  <p>The four new ones are familiar types. Three separate messages told me to change a setting that doesn't exist. Remarks made to a whole group were filed as tasks for me. Days when a connector was down were never gone back to. And one edit damaged a note's header, which locked the note and blocked its own repair.</p>
 
   <h2>As the system grew, the failures moved into my code</h2>
-  <p>In the spring the top causes were the instructions and the model's judgment. By October and November, my own code was the biggest category, 26 of 59 entries.</p>
+  <p>In the spring the top causes were the instructions and the model's judgment. From October to December my own code was the biggest category, 27 of 63 entries.</p>
 
   <figure class="fig">
     <h3>My code went from a tenth of the mistakes to the biggest share</h3>
     <p class="sub">Share of each period's entries, for the three largest causes.</p>
-    <svg class="chart" viewBox="0 0 680 260" role="img" aria-label="Share of mistakes from my code, instructions and model judgment, by period">
+    <div class="on-wide"><svg class="chart" viewBox="0 0 680 260" role="img" aria-label="Share of mistakes from my code, instructions and model judgment, by period">
 <line class="grid" x1="40" x2="510" y1="216.0" y2="216.0"/>
 <text class="ax" x="34" y="220.0" text-anchor="end">0%</text>
 <line class="grid" x1="40" x2="510" y1="148.7" y2="148.7"/>
@@ -779,45 +1225,79 @@
 <text class="ax faint" x="200.0" y="250" text-anchor="middle">32 entries</text>
 <text class="ax" x="350.0" y="234" text-anchor="middle">August–September</text>
 <text class="ax faint" x="350.0" y="250" text-anchor="middle">125 entries</text>
-<text class="ax" x="500.0" y="234" text-anchor="middle">October–November</text>
-<text class="ax faint" x="500.0" y="250" text-anchor="middle">59 entries</text>
-<path class="ln code" d="M50.0,182.3 L200.0,175.6 L350.0,141.9 L500.0,67.9"/>
+<text class="ax" x="500.0" y="234" text-anchor="middle">October–December</text>
+<text class="ax faint" x="500.0" y="250" text-anchor="middle">63 entries</text>
+<path class="ln code" d="M50.0,182.3 L200.0,175.6 L350.0,141.9 L500.0,71.2"/>
 <circle class="pt code" cx="50.0" cy="182.3" r="3.4"/>
 <circle class="pt code" cx="200.0" cy="175.6" r="3.4"/>
 <circle class="pt code" cx="350.0" cy="141.9" r="3.4"/>
-<circle class="pt code" cx="500.0" cy="67.9" r="3.4"/>
-<path class="ln ins" d="M50.0,37.6 L200.0,57.8 L350.0,125.1 L500.0,131.8"/>
+<circle class="pt code" cx="500.0" cy="71.2" r="3.4"/>
+<path class="ln ins" d="M50.0,37.6 L200.0,57.8 L350.0,125.1 L500.0,125.1"/>
 <circle class="pt ins" cx="50.0" cy="37.6" r="3.4"/>
 <circle class="pt ins" cx="200.0" cy="57.8" r="3.4"/>
 <circle class="pt ins" cx="350.0" cy="125.1" r="3.4"/>
-<circle class="pt ins" cx="500.0" cy="131.8" r="3.4"/>
-<path class="ln judg" d="M50.0,125.1 L200.0,121.7 L350.0,138.6 L500.0,192.4"/>
+<circle class="pt ins" cx="500.0" cy="125.1" r="3.4"/>
+<path class="ln judg" d="M50.0,125.1 L200.0,121.7 L350.0,138.6 L500.0,189.1"/>
 <circle class="pt judg" cx="50.0" cy="125.1" r="3.4"/>
 <circle class="pt judg" cx="200.0" cy="121.7" r="3.4"/>
 <circle class="pt judg" cx="350.0" cy="138.6" r="3.4"/>
-<circle class="pt judg" cx="500.0" cy="192.4" r="3.4"/>
-<text class="lab code" x="522" y="71.9">44% My own code</text>
-<text class="lab ins" x="522" y="135.8">25% instructions</text>
-<text class="lab judg" x="522" y="196.4">7% model judgment</text>
+<circle class="pt judg" cx="500.0" cy="189.1" r="3.4"/>
+<text class="lab code" x="522" y="75.2">43% My own code</text>
+<text class="lab ins" x="522" y="129.1">27% instructions</text>
+<text class="lab judg" x="522" y="193.1">8% model judgment</text>
 <line class="base" x1="40" x2="510" y1="216.0" y2="216.0"/>
+</svg></div><div class="on-phone"><svg class="chart" viewBox="0 0 320 260" role="img" aria-label="Share of mistakes from my code, instructions and model judgment, by period">
+<line class="grid" x1="40" x2="316" y1="216.0" y2="216.0"/>
+<text class="ax" x="34" y="220.0" text-anchor="end">0%</text>
+<line class="grid" x1="40" x2="316" y1="148.7" y2="148.7"/>
+<text class="ax" x="34" y="152.7" text-anchor="end">20%</text>
+<line class="grid" x1="40" x2="316" y1="81.3" y2="81.3"/>
+<text class="ax" x="34" y="85.3" text-anchor="end">40%</text>
+<line class="grid" x1="40" x2="316" y1="14.0" y2="14.0"/>
+<text class="ax" x="34" y="18.0" text-anchor="end">60%</text>
+<text class="ax" x="50.0" y="234" text-anchor="middle">Apr–May</text>
+<text class="ax faint" x="50.0" y="250" text-anchor="middle">81</text>
+<text class="ax" x="130.0" y="234" text-anchor="middle">Jun–Jul</text>
+<text class="ax faint" x="130.0" y="250" text-anchor="middle">32</text>
+<text class="ax" x="210.0" y="234" text-anchor="middle">Aug–Sep</text>
+<text class="ax faint" x="210.0" y="250" text-anchor="middle">125</text>
+<text class="ax" x="320.0" y="234" text-anchor="end">Oct–Dec</text>
+<text class="ax faint" x="290.0" y="250" text-anchor="middle">63</text>
+<path class="ln code" d="M50.0,182.3 L130.0,175.6 L210.0,141.9 L290.0,71.2"/>
+<circle class="pt code" cx="50.0" cy="182.3" r="3.4"/>
+<circle class="pt code" cx="130.0" cy="175.6" r="3.4"/>
+<circle class="pt code" cx="210.0" cy="141.9" r="3.4"/>
+<circle class="pt code" cx="290.0" cy="71.2" r="3.4"/>
+<path class="ln ins" d="M50.0,37.6 L130.0,57.8 L210.0,125.1 L290.0,125.1"/>
+<circle class="pt ins" cx="50.0" cy="37.6" r="3.4"/>
+<circle class="pt ins" cx="130.0" cy="57.8" r="3.4"/>
+<circle class="pt ins" cx="210.0" cy="125.1" r="3.4"/>
+<circle class="pt ins" cx="290.0" cy="125.1" r="3.4"/>
+<path class="ln judg" d="M50.0,125.1 L130.0,121.7 L210.0,138.6 L290.0,189.1"/>
+<circle class="pt judg" cx="50.0" cy="125.1" r="3.4"/>
+<circle class="pt judg" cx="130.0" cy="121.7" r="3.4"/>
+<circle class="pt judg" cx="210.0" cy="138.6" r="3.4"/>
+<circle class="pt judg" cx="290.0" cy="189.1" r="3.4"/>
+<line class="base" x1="40" x2="316" y1="216.0" y2="216.0"/>
 </svg>
+<ul class="keys"><li class="k-code">43% My own code</li><li class="k-ins">27% instructions</li><li class="k-judg">8% model judgment</li></ul></div>
   </figure>
 
-  <p>The reason is uncomfortable but simple. From September on, most of the fixes I shipped were code: a script that verifies a claim, a guard that blocks a bad write, a test. 61 of the 74 fixes that included code came in those three months, and every one of them is a new place for a code mistake. Several entries are literally a check that reported "all clear" while missing the thing it was built to catch.</p>
-  <p>The fall in model-judgment mistakes, from 27% to 7%, is tempting to read as the model getting better. Some of it may be. The data can't show it, because the catcher changed in the same months. Model-judgment mistakes are the ones I used to catch by reading the list, and the review runs are weaker at catching them. A drop in that category in the months I stopped catching most things myself is at least partly a drop in detection.</p>
+  <p>The reason is uncomfortable but simple. From September on, most of the fixes I shipped were code: a script that verifies a claim, a guard that blocks a bad write, a test. 63 of the 75 fixes that included code came after the end of August, and every one of them is a new place for a code mistake. Several entries are literally a check that reported "all clear" while missing the thing it was built to catch.</p>
+  <p>The fall in model-judgment mistakes, from 27% to 8%, is tempting to read as the model getting better. Some of it may be. But these are the mistakes I used to catch by reading the list, and the review runs are weaker at catching them. A drop in the same months I stopped catching most things myself is at least partly a drop in detection.</p>
 
   <p class="part">Part three · What didn't work</p>
 
   <h2>A third of fixes didn't hold</h2>
-  <p>Of the 297 entries, 109 had a fix actually shipped: a rule in the instructions the runs load, a code change, or both. For 39 of them (36%) the entry later records the same failure happening again after the fix.</p>
+  <p>Of the 301 entries, 113 had a fix actually shipped: a rule in the instructions the runs load, a code change, or both. For 41 of them (36%) the entry later records the same failure happening again after the fix.</p>
 
   <figure class="fig">
     <h3>Each shipped fix, and whether the failure came back</h3>
     <p class="sub">One square per fix, by what was shipped.</p>
     <div class="legend"><span><i class="back"></i>the failure came back</span><span><i class="held"></i>no recurrence logged yet</span></div>
-    <svg class="chart units" viewBox="0 0 680 172" role="img" aria-label="109 shipped fixes, one square each; filled squares are fixes the failure came back after">
+    <div class="on-wide"><svg class="chart units" viewBox="0 0 680 172" role="img" aria-label="113 shipped fixes, one square each; filled squares are fixes the failure came back after">
 <text class="ax strong" x="0" y="16">A rule</text>
-<text class="ax" x="0" y="33">11 of 35 came back</text>
+<text class="ax" x="0" y="33">13 of 38 came back</text>
 <rect class="u back" x="150" y="4" width="15" height="15" rx="3"/>
 <rect class="u back" x="168" y="4" width="15" height="15" rx="3"/>
 <rect class="u back" x="186" y="4" width="15" height="15" rx="3"/>
@@ -829,8 +1309,8 @@
 <rect class="u back" x="294" y="4" width="15" height="15" rx="3"/>
 <rect class="u back" x="312" y="4" width="15" height="15" rx="3"/>
 <rect class="u back" x="330" y="4" width="15" height="15" rx="3"/>
-<rect class="u held" x="348" y="4" width="15" height="15" rx="3"/>
-<rect class="u held" x="366" y="4" width="15" height="15" rx="3"/>
+<rect class="u back" x="348" y="4" width="15" height="15" rx="3"/>
+<rect class="u back" x="366" y="4" width="15" height="15" rx="3"/>
 <rect class="u held" x="384" y="4" width="15" height="15" rx="3"/>
 <rect class="u held" x="402" y="4" width="15" height="15" rx="3"/>
 <rect class="u held" x="420" y="4" width="15" height="15" rx="3"/>
@@ -853,7 +1333,10 @@
 <rect class="u held" x="294" y="22" width="15" height="15" rx="3"/>
 <rect class="u held" x="312" y="22" width="15" height="15" rx="3"/>
 <rect class="u held" x="330" y="22" width="15" height="15" rx="3"/>
-<text class="lab bad" x="592" y="17">31%</text>
+<rect class="u held" x="348" y="22" width="15" height="15" rx="3"/>
+<rect class="u held" x="366" y="22" width="15" height="15" rx="3"/>
+<rect class="u held" x="384" y="22" width="15" height="15" rx="3"/>
+<text class="lab bad" x="592" y="17">34%</text>
 <text class="ax strong" x="0" y="72">Code</text>
 <text class="ax" x="0" y="89">15 of 51 came back</text>
 <rect class="u back" x="150" y="60" width="15" height="15" rx="3"/>
@@ -909,7 +1392,7 @@
 <rect class="u held" x="186" y="96" width="15" height="15" rx="3"/>
 <text class="lab bad" x="592" y="73">29%</text>
 <text class="ax strong" x="0" y="146">Both</text>
-<text class="ax" x="0" y="163">13 of 23 came back</text>
+<text class="ax" x="0" y="163">13 of 24 came back</text>
 <rect class="u back" x="150" y="134" width="15" height="15" rx="3"/>
 <rect class="u back" x="168" y="134" width="15" height="15" rx="3"/>
 <rect class="u back" x="186" y="134" width="15" height="15" rx="3"/>
@@ -933,79 +1416,188 @@
 <rect class="u held" x="510" y="134" width="15" height="15" rx="3"/>
 <rect class="u held" x="528" y="134" width="15" height="15" rx="3"/>
 <rect class="u held" x="546" y="134" width="15" height="15" rx="3"/>
-<text class="lab bad" x="592" y="147">57%</text>
-</svg>
+<rect class="u held" x="564" y="134" width="15" height="15" rx="3"/>
+<text class="lab bad" x="592" y="147">54%</text>
+</svg></div><div class="on-phone"><svg class="chart units" viewBox="0 0 320 280" role="img" aria-label="113 shipped fixes, one square each; filled squares are fixes the failure came back after">
+<text class="ax strong" x="0" y="16">A rule</text>
+<text class="ax" x="54" y="16">13 of 38 came back</text>
+<rect class="u back" x="0" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="18" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="36" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="54" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="72" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="90" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="108" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="126" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="144" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="162" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="180" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="198" y="28" width="15" height="15" rx="3"/>
+<rect class="u back" x="216" y="28" width="15" height="15" rx="3"/>
+<rect class="u held" x="234" y="28" width="15" height="15" rx="3"/>
+<rect class="u held" x="252" y="28" width="15" height="15" rx="3"/>
+<rect class="u held" x="270" y="28" width="15" height="15" rx="3"/>
+<rect class="u held" x="288" y="28" width="15" height="15" rx="3"/>
+<rect class="u held" x="0" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="18" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="36" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="54" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="72" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="90" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="108" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="126" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="144" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="162" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="180" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="198" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="216" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="234" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="252" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="270" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="288" y="46" width="15" height="15" rx="3"/>
+<rect class="u held" x="0" y="64" width="15" height="15" rx="3"/>
+<rect class="u held" x="18" y="64" width="15" height="15" rx="3"/>
+<rect class="u held" x="36" y="64" width="15" height="15" rx="3"/>
+<rect class="u held" x="54" y="64" width="15" height="15" rx="3"/>
+<text class="lab bad" x="288" y="17">34%</text>
+<text class="ax strong" x="0" y="114">Code</text>
+<text class="ax" x="54" y="114">15 of 51 came back</text>
+<rect class="u back" x="0" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="18" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="36" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="54" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="72" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="90" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="108" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="126" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="144" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="162" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="180" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="198" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="216" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="234" y="126" width="15" height="15" rx="3"/>
+<rect class="u back" x="252" y="126" width="15" height="15" rx="3"/>
+<rect class="u held" x="270" y="126" width="15" height="15" rx="3"/>
+<rect class="u held" x="288" y="126" width="15" height="15" rx="3"/>
+<rect class="u held" x="0" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="18" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="36" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="54" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="72" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="90" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="108" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="126" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="144" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="162" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="180" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="198" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="216" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="234" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="252" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="270" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="288" y="144" width="15" height="15" rx="3"/>
+<rect class="u held" x="0" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="18" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="36" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="54" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="72" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="90" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="108" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="126" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="144" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="162" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="180" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="198" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="216" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="234" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="252" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="270" y="162" width="15" height="15" rx="3"/>
+<rect class="u held" x="288" y="162" width="15" height="15" rx="3"/>
+<text class="lab bad" x="288" y="115">29%</text>
+<text class="ax strong" x="0" y="212">Both</text>
+<text class="ax" x="54" y="212">13 of 24 came back</text>
+<rect class="u back" x="0" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="18" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="36" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="54" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="72" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="90" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="108" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="126" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="144" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="162" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="180" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="198" y="224" width="15" height="15" rx="3"/>
+<rect class="u back" x="216" y="224" width="15" height="15" rx="3"/>
+<rect class="u held" x="234" y="224" width="15" height="15" rx="3"/>
+<rect class="u held" x="252" y="224" width="15" height="15" rx="3"/>
+<rect class="u held" x="270" y="224" width="15" height="15" rx="3"/>
+<rect class="u held" x="288" y="224" width="15" height="15" rx="3"/>
+<rect class="u held" x="0" y="242" width="15" height="15" rx="3"/>
+<rect class="u held" x="18" y="242" width="15" height="15" rx="3"/>
+<rect class="u held" x="36" y="242" width="15" height="15" rx="3"/>
+<rect class="u held" x="54" y="242" width="15" height="15" rx="3"/>
+<rect class="u held" x="72" y="242" width="15" height="15" rx="3"/>
+<rect class="u held" x="90" y="242" width="15" height="15" rx="3"/>
+<rect class="u held" x="108" y="242" width="15" height="15" rx="3"/>
+<text class="lab bad" x="288" y="213">54%</text>
+</svg></div>
     <p class="sub2h">The oldest fixes came back most often</p>
     <div class="bars">
 <div class="bar-row"><div class="lab">April–May</div><div class="track"><div class="bseg bad" style="width:62.5%"></div></div><div class="val">62%<small>10 of 16</small></div></div>
-<div class="bar-row"><div class="lab">June–July</div><div class="track"><div class="bseg bad" style="width:28.6%"></div></div><div class="val">29%<small>4 of 14</small></div></div>
-<div class="bar-row"><div class="lab">August–September</div><div class="track"><div class="bseg bad" style="width:35.3%"></div></div><div class="val">35%<small>12 of 34</small></div></div>
-<div class="bar-row"><div class="lab">October–November</div><div class="track"><div class="bseg bad" style="width:28.9%"></div></div><div class="val">29%<small>13 of 45</small></div></div>
+<div class="bar-row"><div class="lab">June–July</div><div class="track"><div class="bseg bad" style="width:35.7%"></div></div><div class="val">36%<small>5 of 14</small></div></div>
+<div class="bar-row"><div class="lab">August–September</div><div class="track"><div class="bseg bad" style="width:34.3%"></div></div><div class="val">34%<small>12 of 35</small></div></div>
+<div class="bar-row"><div class="lab">October–December</div><div class="track"><div class="bseg bad" style="width:29.2%"></div></div><div class="val">29%<small>14 of 48</small></div></div>
 </div>
     <figcaption>Second chart: share of fixes that came back, by when the mistake was first logged.</figcaption>
   </figure>
 
-  <p>I expected "put it in code, not in the prompt" to win clearly. It doesn't: rule fixes came back 31% of the time and code fixes 29%. Fixes that needed both came back 57% of the time, probably because they were the stubborn problems to begin with.</p>
-  <p>Time matters more than the kind of fix. The median code fix shipped on 10 October and the median rule fix on 14 June, so code fixes have had four fewer months to fail. The spring fixes, with the most time, came back nearly two times in three. So 36% is a floor, not a settled rate. Comparing only fixes shipped before October, rules came back 36% of the time (10 of 28) and code 30% (6 of 20): a small edge for code, on small numbers.</p>
-  <p>And most model-judgment mistakes got no fix at all. Of the 64, 53 shipped nothing: the lesson was written down and that was it. It's the hardest kind to fix with a rule or a script, and the log shows it.</p>
+  <p>I expected "put it in code, not in the prompt" to win clearly. It doesn't: rule fixes came back 34% of the time and code fixes 29%. Fixes that needed both came back 54% of the time, probably because they were the stubborn problems to begin with.</p>
+  <p>Time matters more than the kind of fix. The median code fix shipped on 10 October and the median rule fix on 18 June, so code fixes have had four fewer months to fail. The spring fixes, with the most time, came back nearly two times in three. So 36% is a floor, not a settled rate. Comparing only fixes shipped before October, rules came back 39% of the time (11 of 28) and code 30% (6 of 20): a small edge for code, on small numbers.</p>
+  <p>And most model-judgment mistakes got no fix at all. Of the 65, 53 shipped nothing: the lesson was written down and that was it.</p>
 
   <h2>Better catching isn't fewer mistakes</h2>
   <p>What I can't claim is that the agent makes fewer mistakes. I have no denominator: no count of every item, note and message it produced to measure an error rate against. And because logging got more thorough over time, the raw count of entries says as much about the logging as about the mistakes.</p>
-  <p>The one prevention signal I do have is flat or worse. The share of entries that say they repeat an earlier one was 9% in April, 8% in August, 13% in October and 15% in November, 10% over the whole log. That isn't what learning from its mistakes would look like. Most entries are also still open:</p>
+  <p>The signals I do have point the wrong way. One new entry in ten says it repeats an earlier one, and that share hasn't fallen: 9% in April, 13% in October, 15% in November, none of December's four. The repeats logged on old entries, above, are worse. And most entries are still open:</p>
 
   <figure class="fig">
-    <h3>Where the 297 entries stand</h3>
-    <div class="split" role="img" aria-label="Status of all 297 entries: 54 fixed, 67 partly fixed, 154 open, 22 unclear"><div class="sseg good" style="flex:54"><b>54</b><span>Fixed</span></div><div class="sseg mid" style="flex:67"><b>67</b><span>Partly fixed</span></div><div class="sseg bad" style="flex:154"><b>154</b><span>Open</span></div><div class="sseg na" style="flex:22"><b>22</b><span>Unclear</span></div></div><p class="split-total">297 entries in all</p>
+    <h3>Where the 301 entries stand</h3>
+    <div class="split" role="img" aria-label="Status of all 301 entries: 53 fixed, 69 partly fixed, 157 open, 22 unclear"><div class="sseg good" style="flex:53"><b>53</b><span>Fixed</span></div><div class="sseg mid" style="flex:69"><b>69</b><span>Partly fixed</span></div><div class="sseg bad" style="flex:157"><b>157</b><span>Open</span></div><div class="sseg na" style="flex:22"><b>22</b><span>Unclear</span></div></div><p class="split-total">301 entries in all</p>
     <figcaption>Many open entries are lessons written down with nothing shipped.</figcaption>
   </figure>
 
   <p class="part">Part four · The verdict</p>
 
   <h2 id="verdict">Is it getting better?</h2>
-  <p>At catching mistakes, clearly. At not making them, there's no evidence either way, and the warning signs point the wrong way.</p>
+  <p>At catching mistakes, yes, though less than in October. At not making them, there's no proof either way, and the repeats are a bad sign.</p>
 
   <div class="score">
-    <div class="row good"><div class="g">Strong</div><div><b>Catching its own mistakes</b><span>From 2% of entries in April to 83% in October.</span></div></div>
-    <div class="row mid"><div class="g">Mixed</div><div><b>Catching them before they reach me</b><span>Mistakes that reached me fell from 98% to 35% by October, then rose to 77% in November. Of the agent's 140 catches, only 40 were clearly before they reached me.</span></div></div>
-    <div class="row mid"><div class="g">Mixed</div><div><b>Catching what matters</b><span>87% of plumbing problems, 55% of content mistakes, in the latest months.</span></div></div>
-    <div class="row na"><div class="g">Unproven</div><div><b>Making fewer mistakes</b><span>No denominator. The repeat rate went from 9% to 15%.</span></div></div>
-    <div class="row bad"><div class="g">Weak</div><div><b>Making fixes stick</b><span>39 of 109 fixes came back, and 10 of the 16 oldest.</span></div></div>
-    <div class="row bad"><div class="g">Weak</div><div><b>Fixing judgment mistakes</b><span>53 of 64 shipped nothing.</span></div></div>
-    <div class="row bad"><div class="g">Getting worse</div><div><b>Its own plumbing</b><span>Code bugs went from 10% of entries to 44%, mostly in the checks added to catch other mistakes.</span></div></div>
-    <div class="row bad"><div class="g">Failed</div><div><b>Noticing when it isn't working</b><span>A dead review lane with a fresh heartbeat for 64 days. Three days of failed runs on an expired login, with no alert.</span></div></div>
+    <div class="row good"><div class="g">Much better</div><div><b>Catching its own mistakes</b><span>2% of entries in April, 83% in October, 41% of the 17 since.</span></div></div>
+    <div class="row mid"><div class="g">Mixed</div><div><b>Catching them before they reach me</b><span>Only 40 of the agent's 143 catches clearly were.</span></div></div>
+    <div class="row mid"><div class="g">Mixed</div><div><b>Catching what matters</b><span>Strong on plumbing, little better than half on content.</span></div></div>
+    <div class="row na"><div class="g">Unproven</div><div><b>Making fewer mistakes</b><span>No denominator, and new entries alone are misleading.</span></div></div>
+    <div class="row bad"><div class="g">Weak</div><div><b>Making fixes stick</b><span>41 of 113 came back. Ten of the last 14 logged failures were repeats.</span></div></div>
+    <div class="row bad"><div class="g">Weak</div><div><b>Fixing judgment mistakes</b><span>Four in five shipped nothing.</span></div></div>
+    <div class="row bad"><div class="g">Getting worse</div><div><b>Its own plumbing</b><span>From a tenth of entries to the biggest share, often in the checks added to catch other mistakes.</span></div></div>
+    <div class="row bad"><div class="g">Failed</div><div><b>Noticing when it isn't working</b><span>A dead review lane with a fresh heartbeat for 64 days.</span></div></div>
   </div>
 
   <p>The pattern is the same one I found when I <a href="knowledge-graph-dynamics.html">rebuilt the agent's knowledge graph from its history</a>. The agent does well what it is explicitly told to check, and it can be told to check a great deal. What it doesn't do is notice what nobody told it to look at: a lane that went quiet, a fix that quietly stopped working, a claim that was never re-read. Those are the failures that cost the most, here and there.</p>
+  <p>A log of caught mistakes can't say how many went uncaught. For that I later <a href="knowledge-base-accuracy.html">checked 240 random claims against their sources</a>. About five in six were fully right.</p>
 
   <h2>What I'd do differently from day one</h2>
   <ul>
     <li><b>Watch each capability, not each run.</b> Ask of every lane "has this produced anything this week?" That one question would have caught the 64-day outage in a day or two.</li>
-    <li><b>Record who catches each mistake, from the first one.</b> It's the one number that moved, and the one that tells you whether the agent is earning trust.</li>
+    <li><b>Record who catches each mistake, from the first one.</b> It tells you whether the agent is earning trust.</li>
+    <li><b>Count repeats as failures.</b> If only new kinds of mistake are counted, a system that keeps making the old ones looks like it's improving.</li>
     <li><b>Keep a denominator.</b> A daily count of items written and claims made would have made "fewer mistakes" testable.</li>
-    <li><b>A fix isn't done when it ships.</b> Write down what a recurrence would look like, and check for it on a schedule. A third come back, and the old ones more often.</li>
+    <li><b>A fix isn't done when it ships.</b> Write down what a recurrence would look like, and check for it on a schedule.</li>
     <li><b>Treat every new check as new code that can fail.</b> Give it a test that proves it catches the thing it exists for, and make "I couldn't run" a failure, never an all-clear.</li>
     <li><b>Never let an empty read stand as a fact.</b> Store "I found nothing" as "I looked here, this way, and found nothing", so the next run can tell a quiet day from a broken search.</li>
   </ul>
 
-  <h2>Every finding in one list</h2>
-  <ol class="findings">
-    <li>The model making things up caused 22% of logged mistakes. The instructions caused 36%.</li>
-    <li>The most expensive failures were silent: a review lane dead for 64 days with a working heartbeat, three days of runs failing on an expired login.</li>
-    <li>A third of mistakes spread to other files or later runs. Mistakes about what didn't happen spread most (54%).</li>
-    <li>The agent's runs went from catching 2% of mistakes to 83%, April to October.</li>
-    <li>They catch plumbing far better than content (87% against 55%).</li>
-    <li>Most of the agent's catches came after the mistake had already reached me (60 against 40).</li>
-    <li>November reversed the trend, on 13 entries.</li>
-    <li>My own code went from 10% of mistakes to 44%, mostly in checks built to catch other mistakes.</li>
-    <li>The drop in model-judgment mistakes is at least partly a drop in detection.</li>
-    <li>36% of shipped fixes didn't hold, and the oldest came back 62% of the time.</li>
-    <li>Code fixes and rule fixes failed at about the same rate.</li>
-    <li>53 of 64 model-judgment mistakes got no fix at all.</li>
-    <li>There's no evidence the agent makes fewer mistakes. The repeat rate rose from 9% to 15%.</li>
-  </ol>
-
   <h2>How this was measured</h2>
-  <p>The data is every entry from the first, on 10 April 2026, to the last one logged before I pulled the data, on 22 November: 297 entries, 291 numbered (the numbers run to 294, with three missing) and 6 unnumbered drafts. I wrote a fixed rubric and had Claude read every entry against it, one at a time, from the full write-up. For every field, the rubric said to answer "unclear" when the entry didn't say, because a careful "unclear" beats a confident guess in something that backs public claims.</p>
+  <p>The data is every entry from the first, on 10 April 2026, to the last one logged in 2026, on 26 December: 301 entries, 295 numbered (the numbers run to 298, with three missing) and 6 unnumbered drafts. I wrote a fixed rubric and had Claude read every entry against it, one at a time, from the full write-up. For every field, the rubric said to answer "unclear" when the entry didn't say, because a careful "unclear" beats a confident guess in something that backs public claims.</p>
   <details>
     <summary>The rubric</summary>
     <div class="tbl-wrap"><table>
@@ -1021,7 +1613,7 @@
         <tr><td>Thin evidence</td><td>Whether the entry was too vague to classify without guessing.</td></tr>
       </tbody>
     </table></div>
-    <p>The first pass covered the 292 entries logged up to 19 November. I classified the five later entries with the same rubric, and corrected one older entry that had been reopened as a regression the same morning the first pass ran.</p>
+    <p>The first pass covered the 292 entries logged up to 19 November. I classified the nine later entries with the same rubric, and re-read the older entries that changed after that. The four newest entries and the repeats since November came after the blind check below.</p>
   </details>
   <details>
     <summary>How I checked the classification</summary>
@@ -1044,12 +1636,11 @@
   <details>
     <summary>Caveats</summary>
     <ul>
-      <li><b>The agent diagnosed itself.</b> The causes lean toward "the rule was missing or not followed", because a rule is the fix it can make itself. Some of the 107 instruction entries are probably judgment or code problems seen from inside.</li>
-      <li><b>The classifier is a model too.</b> The blind check agreed on 93% of fields. I didn't hand-check all 297.</li>
-      <li><b>Some entries are vague.</b> 12 were too thin to classify without guessing. 60 left who caught it or whether it reached me unclear.</li>
+      <li><b>The agent diagnosed itself.</b> The causes lean toward "the rule was missing or not followed", because a rule is the fix it can make itself. Some of the 109 instruction entries are probably judgment or code problems seen from inside.</li>
+      <li><b>The classifier is a model too.</b> The blind check agreed on 93% of fields. I didn't hand-check all 301.</li>
+      <li><b>Some entries are vague.</b> 12 were too thin to classify without guessing. 62 left who caught it or whether it reached me unclear.</li>
       <li><b>The log is not a census,</b> and its thoroughness changed over time. Counts across months compare logging as much as mistakes.</li>
-      <li><b>July is nearly empty for a reason.</b> The evening review lane, which does most of the self-review, produced nothing from early July to 4 September. I can't separate fewer mistakes from nothing writing them down.</li>
-      <li><b>The period chart at the top is derived.</b> Per-period counts are the unique whole numbers that reproduce the published totals per cause and shares per period.</li>
+      <li><b>July is nearly empty, and I can't fully explain it.</b> The evening review lane, which does most of the self-review, produced nothing from early July to 4 September. But August has 61 entries under the same conditions. I can't separate fewer mistakes from nobody writing them down. <em>(Corrected on 1 January 2027: this page used to give the dead lane as the whole reason.)</em></li>
       <li><b>One user, one setup.</b> Your mix will differ.</li>
     </ul>
   </details>

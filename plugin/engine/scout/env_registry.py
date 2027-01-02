@@ -628,7 +628,10 @@ REGISTRY: tuple[EnvVar, ...] = (
     ),
     _v(
         "SCOUT_PRERUN_REFRESH",
-        "`0` turns off the pre-run Claude login refresh the retry wrapper does for a login-based claude-code run.",
+        (
+            "`0` turns off the Claude login refresh the retry wrapper does before a login-based claude-code run, and "
+            "the one that keeps the login fresh while the run is going."
+        ),
         default="`1` (refresh on)",
         set_by=("user",),
         where=("templates/scripts/claude-with-retry.sh.tmpl", "engine/scout/run_login_refresh.py"),
@@ -761,6 +764,21 @@ REGISTRY: tuple[EnvVar, ...] = (
         default="`2`",
         set_by=("user",),
         where=("templates/scripts/claude-with-retry.sh.tmpl",),
+    ),
+    _v(
+        "SCOUT_RESUME_RUN",
+        (
+            "The id of a run that died partway, which this run continues from its commits (#1181; "
+            "scout/lost_runs.py). The schedule tick sets it; the retry wrapper reads it, and drops it before any "
+            "session."
+        ),
+        default="unset (the run starts from the top)",
+        set_by=("engine",),
+        where=(
+            "engine/scout/lost_runs.py",
+            "engine/scout/run_queue.py",
+            "templates/scripts/claude-with-retry.sh.tmpl",
+        ),
     ),
     _v(
         "SCOUT_RETRY_RESUME",
@@ -1076,8 +1094,8 @@ REGISTRY: tuple[EnvVar, ...] = (
     _v(
         "SCOUT_SKIP_REASON",
         (
-            "Why the budget check skipped the run (usage_limit, rate_limit, recent_failure, cost_cap, token_cap). "
-            "run-outcome.sh records it in the skip's ledger row."
+            "Why the budget check skipped the run (usage_limit, rate_limit, recent_failure, cost_cap, token_cap, "
+            "paused). run-outcome.sh records it in the skip's ledger row."
         ),
         default="unset (not recorded)",
         set_by=("runner",),

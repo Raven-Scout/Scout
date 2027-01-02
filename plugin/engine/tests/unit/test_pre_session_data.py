@@ -238,6 +238,18 @@ def test_odd_frontmatter_leaves_the_other_notes_in_the_file(tmp_path: Path) -> N
     assert "2026-12-01" in tasks[0]
 
 
+def test_finished_tasks_stay_out_of_the_file(tmp_path: Path) -> None:
+    """A finished task's note stays in the vault for good: listing it grew the file every week."""
+    kb = tmp_path / "knowledge-base"
+    kb.mkdir()
+    statuses = {"open": "open", "progress": "in-progress", "none": "", "done": "Completed", "dropped": "cancelled"}
+    for name, status in statuses.items():
+        line = f"status: {status}\n" if status else ""
+        (kb / f"{name}.md").write_text(f"---\ntype: task\nname: {name}\n{line}---\n", encoding="utf-8")
+    ctx = gather("briefing", scout_dir=tmp_path, notes_only=True)
+    assert [t["name"] for t in ctx.personal_tasks] == ["none", "open", "progress"]
+
+
 def _project(scout_dir: Path, name: str, front: str) -> None:
     path = scout_dir / "knowledge-base" / "projects" / name / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)

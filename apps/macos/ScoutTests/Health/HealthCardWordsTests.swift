@@ -77,7 +77,7 @@ struct HealthCardWordsTests {
         "brain.drift", "engine.review_pending", "engine.push_refused", "engine.dirty", "engine.off_release",
         "update.failed", "update.held", "update.sidecars",
         "delegate.inbox_state", "delegate.inbox_failed", "delegate.inbox_stalled", "delegate.inbox_waiting",
-        "delegate.inbox_untaken", "delegate.state_unverified", "delegate.state_unreadable",
+        "delegate.inbox_untaken", "delegate.inbox_batches", "delegate.inbox_stray", "delegate.state_unverified", "delegate.state_unreadable",
         "delegate.sync_failed", "delegate.sync_stalled",
         "slot.stale:morning-briefing", "slot.never_fired:morning-briefing", "slot.fired_silent:morning-briefing",
         "slot.start_failed:morning-briefing", "scheduler.stalled",
@@ -326,6 +326,13 @@ struct HealthCardWordsTests {
         let raced = HealthPlainWords.words(for: failing, context: W.context(runs: race))
         #expect(raced.title == ClaudeSignIn.cannotSignInTitle && raced.action == HealthCardAction.none)
         #expect(W.isPlain(W.shown(raced)))
+
+        // An account Claude refuses: "Fix with Claude" would need the Claude it can't use.
+        let refused = [W.run(outcome: "failed", failureClass: "no_access", finished: "2026-11-16T13:00:00Z")]
+        let noAccess = HealthPlainWords.words(for: failing, context: W.context(runs: refused))
+        #expect(noAccess.title == "Your Claude account can't use Claude Code" && noAccess.action == HealthCardAction.none)
+        #expect(noAccess.line?.contains("paid Claude plan") == true)
+        #expect(W.isPlain(W.shown(noAccess)))
 
         let network = [W.run(outcome: "failed", failureClass: "network", finished: "2026-11-16T13:00:00Z")]
         let other = HealthPlainWords.words(for: failing, context: W.context(runs: network))

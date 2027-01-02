@@ -1264,6 +1264,9 @@ def test_a_shared_file_replaced_by_a_symlink_to_a_private_note_blocks(vault: Pat
     stage_link(vault, DRAFT, "../knowledge-base/people/sam.md")
     assert (DRAFT, _LINK, False, None) in checks(vault)
     found = checks(vault, RUN)
+    # The link's text is the file's content, and it spells the private note's path.
+    assert (DRAFT, "private-mention", True, 1) in found
+    found.remove((DRAFT, "private-mention", True, 1))
     assert found and all(f[:3] == (DRAFT, "privacy-widening", True) for f in found)
 
 
@@ -1445,23 +1448,26 @@ def test_a_symlink_to_a_path_repo_sync_keeps_home_is_reported(vault: Path, targe
 
 
 @pytest.mark.parametrize(
-    "target",
+    ("target", "names_a_note"),
     [
-        pytest.param("../../people/sam.md/../../topics/misc/plain.md", id="through a private note"),
+        pytest.param("../../people/sam.md/../../topics/misc/plain.md", True, id="through a private note"),
         pytest.param(
-            "../../../trading/positions.md/../../knowledge-base/topics/misc/plain.md", id="through a local-only path"
+            "../../../trading/positions.md/../../knowledge-base/topics/misc/plain.md",
+            False,
+            id="through a local-only path",
         ),
-        pytest.param("sub/../plain.md", id="through a folder that isn't there"),
-        pytest.param("./sub/../plain.md", id="the same, after a dot"),
+        pytest.param("sub/../plain.md", False, id="through a folder that isn't there"),
+        pytest.param("./sub/../plain.md", False, id="the same, after a dot"),
     ],
 )
-def test_a_symlink_whose_target_backs_out_of_a_name_is_reported(vault: Path, target: str) -> None:
+def test_a_symlink_whose_target_backs_out_of_a_name_is_reported(vault: Path, target: str, names_a_note: bool) -> None:
     """The link's text is what uploads: it may not spell a path it then backs out of with ``..``."""
+    mention = [(LINK, "private-mention", True, 1)] if names_a_note else []  # the text is checked as content too
     _share(vault, _SHARE_TOPICS)
     commit(vault, "share topics/misc with Priya")
     stage_link(vault, LINK, target)
-    assert checks(vault) == [(LINK, _LINK, False, None)]
-    assert checks(vault, RUN) == [(LINK, "privacy-widening", True, None)]
+    assert checks(vault) == [(LINK, _LINK, False, None), *mention]
+    assert checks(vault, RUN) == [(LINK, "privacy-widening", True, None), *mention]
 
 
 def test_two_names_one_disk_opens_as_the_same_file_are_not_guessed_between(vault: Path) -> None:

@@ -130,8 +130,8 @@ def test_every_key_is_always_present(tmp_path):
     (run,) = run_ledger.ledger_report(v, now=NOW, home=tmp_path / "home")["runs"]
     assert set(run) == {
         "slot", "mode", "runner", "trigger", "started_at", "finished_at", "duration_s", "awake_s", "exit_code",
-        "outcome", "failure_class", "resets_at", "sandbox", "sandbox_source", "integrity", "agent_runtime",
-        "model", "denied_actions", "brain_sha256", "brain_bytes", "plugin_version",
+        "outcome", "failure_class", "skip_reason", "resets_at", "sandbox", "sandbox_source", "integrity",
+        "agent_runtime", "model", "denied_actions", "brain_sha256", "brain_bytes", "plugin_version",
         "brain_reads", "sign_in", "sign_in_reason", "claude_ai_tools", "claude_ai_servers", "log",
         "commits_in_window", "newest_commit", "resumed", "resume_commits",
     }  # fmt: skip
@@ -170,6 +170,22 @@ def test_skips_and_timeouts_keep_their_reason(tmp_path):
         ("skipped_sandbox", "ok"),
         ("skipped_gates", "gates_unsafe_endpoint"),
     ]
+
+
+def test_a_budget_skip_says_whose_cap_it_was(tmp_path):
+    """The app offers to raise the budget only for the owner's own cap (#291), so the reason must reach it."""
+    v = _vault(
+        tmp_path,
+        [
+            _row(40, outcome="skipped_budget", failure_class="ok", skip_reason="cost_cap"),
+            _row(30, outcome="skipped_budget", failure_class="ok", skip_reason="usage_limit"),
+            _row(20, outcome="skipped_budget", failure_class="ok"),  # an older runner
+            _row(15, outcome="skipped_budget", failure_class="ok", skip_reason="made up"),
+            _row(10, outcome="skipped_lock", failure_class="ok", skip_reason="cost_cap"),  # not a budget skip
+        ],
+    )
+    runs = run_ledger.ledger_report(v, now=NOW, home=tmp_path / "home")["runs"]
+    assert [r["skip_reason"] for r in runs] == [None, None, None, "usage_limit", "cost_cap"]
 
 
 def test_health_is_the_same_report_as_scoutctl_health(tmp_path):

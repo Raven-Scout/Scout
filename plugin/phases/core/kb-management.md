@@ -142,6 +142,20 @@ During consolidation KB audits, **prioritize the stalest high-priority files** w
 
 **CRITICAL RULE: Never merge, split, or reassign people entries based on a single source.** People disambiguation is the highest-risk KB operation. If you think person A and person B might be the same person (or different people), ALWAYS put it in the review queue. A single source — even a seemingly authoritative one — is not enough to change people entries.
 
+**Never rename or merge notes yourself.** Preview with `scripts/scoutctl kb rename "<note>" "<new name>" --dry-run` or `kb merge "<note>" "<note to keep>" --dry-run`, then queue your evidence and the command without `--dry-run` for {{USER_NAME}} to run. If someone asks to be forgotten, delete nothing: queue `scripts/scoutctl kb forget "<name>"`.
+
+### Changes {{USER_NAME}} Undid
+
+{{USER_NAME}} can take back what a run did to a note, and say why. **Don't make that change again until there is new evidence for it, and then ask first.** This wins over *Write directly to KB when* above, and over what a tracker or a second source said before the undo.
+
+- **Look before you edit a note.** `.scout-cache/session-context.json` → `undone_changes` lists every undone change that still stands: the note's `path`, `undone_at`, the `reason` if there is one, and the change as a `diff` (`+` is what the run had added, `-` what it had removed). If `undone_changes` is null or `truncated`, or a row you need has `diff_cut: true`, run `scripts/scoutctl kb undone <path>`.
+- **The same change** is the same claim, deletion, move or new note, in any wording and in any note. Go by the reason: "she only covered for a week" bars the claim everywhere, "too long" bars only the length. Other edits to the note are fine, and so is a tracker state that changed after the undo.
+- **New evidence** is a source from after `undone_at` that supports the change. What the run had already read, another copy of it, and {{INSTANCE_NAME}}'s own notes are not. With none, leave the note as it is, queue nothing and don't bring it up.
+- **New evidence goes to the review queue, never into the note:** one entry per undone change, in the format above, with `**Undone:** [date], [the reason]` added and the new source under **Found in**. If the queue already has that change, add the source to its entry. One {{USER_NAME}} rejected needs evidence newer than the rejection.
+- **{{USER_NAME}}'s own later word settles it:** when they ask for the change or approve its queue entry, make it.
+- A reason with `reason_visibility: private` stays on owner-only surfaces (privacy phase), like a private note's text.
+
+
 ---
 phase: core
 name: kb-management
@@ -216,7 +230,7 @@ Applies to **every** audit in every mode — the consolidation KB audit, KG-inte
 
 ### Session Log Row (mandatory every run)
 
-**Every briefing, consolidation, dreaming, or research run must append one row to this month's shard, `knowledge-base/session-log/YYYY-MM.md`** (create it with a table header if it doesn't exist yet; `knowledge-base/session-log.md` is the index that links the shards). Append it with Edit/Write on that file (find it with `scripts/scoutctl kb files --all --glob 'knowledge-base/session-log/*.md'`); never `ls`, `tail` or `grep` `knowledge-base/` or `action-items/context/` to find it. Context notes are listed the same way, `scripts/scoutctl kb files --all --glob 'action-items/context/*.md'`; read a note with `scripts/scoutctl kb read <path>`. A run that skips the row leaves the next run blind to what just happened.
+**Every briefing, consolidation, dreaming, or research run must append one row to this month's shard, `knowledge-base/session-log/YYYY-MM.md`** (create it with a table header if it doesn't exist yet; `knowledge-base/session-log.md` is the index that links the shards). Append it with Edit/Write on that file (find it with `scripts/scoutctl kb files --all --glob 'knowledge-base/session-log/*.md'`); never `ls`, `tail` or `grep` `knowledge-base/` or `action-items/context/` to find it. A context note is looked up by its tag the same way, `scripts/scoutctl kb files --all --glob 'action-items/context/<TAG>*.md'`, never by listing them all; read a note with `scripts/scoutctl kb read <path>`. A run that skips the row leaves the next run blind to what just happened.
 
 Row shape, **≤ 500 characters**: date · session type (time, manual/scheduled) · one sentence of material findings with `[[links]]` to the notes changed · commit hash. Write `pending` for the hash pre-commit; back-fill it when possible (dreaming also back-fills `pending`). The detail lives in the notes and the commit message, not the row.
 

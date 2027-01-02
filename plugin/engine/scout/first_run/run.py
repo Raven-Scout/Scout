@@ -21,6 +21,7 @@ from typing import NoReturn, TextIO
 
 from scout import config
 from scout.first_run import claude, rank
+from scout.first_run import look as looks
 from scout.first_run.claude import Briefing, ClaudeUnavailable, Entry
 from scout.first_run.mine import mine
 from scout.first_run.model import Item, MineContext, SourceReport, cannot_list
@@ -51,6 +52,7 @@ class TryOptions:
     no_write: bool = False
     as_json: bool = False
     from_installer: bool = False  # show what would be sent and ask first; setup runs next
+    look: Path | None = None  # what an earlier dry run found, used instead of reading this computer (needs as_json)
     now: datetime | None = None
     ask: Callable[..., Briefing] = field(default=claude.ask)
 
@@ -324,6 +326,13 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
     now = opts.now or datetime.now(UTC)
     home = opts.home
     text = not opts.as_json
+    saved: looks.Look | None = None
+    if opts.look is not None:
+        try:
+            saved = looks.load(opts.look)
+        except looks.LookError as exc:
+            print(f"Can't use the saved look: {exc}. Nothing was sent or written.", file=sys.stderr)
+            return 2
     if not (opts.no_write or opts.dry_run) and target_state(opts.vault) is TargetState.FOREIGN:
         return _refuse(opts, out)
     ctx = MineContext(
@@ -336,24 +345,26 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
     )
     if text:
         print("Scout is reading what's already on this computer: no connectors, nothing leaves it yet.\n", file=out)
-    mined = mine(ctx)
+    mined = saved.mined() if saved else mine(ctx)
+    seen_at = saved.now if saved else now  # ages count from when the items were read, so the prompt stays the same
     items = mined.items
     if text:
         _print_sources(mined.reports, opts.days, out)
         print(file=out)
         if items:
-            _print_top(items, now, mined.elapsed_s, home, out)
+            _print_top(items, seen_at, mined.elapsed_s, home, out)
         else:
             _print_nothing_found(home, opts.claude_home, out)
 
     if opts.dry_run:
-        payload = claude.payload(items, now)
+        payload = claude.payload(items, seen_at)
         prompt = claude.prompt_text(payload) if payload else None  # with no items, ask() sends nothing at all
         if opts.as_json:
-            doc = _json_doc(mined.reports, rank.top_by_project(items, now), None, None, None, None, home)
+            doc = _json_doc(mined.reports, rank.top_by_project(items, seen_at), None, None, None, None, home)
             doc["dry_run"] = True
             doc["payload"] = payload
             doc["prompt"] = prompt
+            doc["look"] = looks.to_doc(looks.Look(seen_at, items, mined.reports))
             print(json.dumps(doc, indent=2, ensure_ascii=False), file=out)
         elif prompt is None:
             print(f"\n{DRY_RUN_EMPTY}", file=out)
@@ -370,10 +381,12 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
         except TargetRefused as exc:
             return _cannot_write(opts, exc, mined.reports, out, before_sending=True)
 
-    briefing: Briefing | None = None
+    briefing = saved.briefing if saved else None
     skipped: str | None = None
-    sent = claude.payload(items, now)  # what ask() sends: the same items, the same clock, no second scan
-    if not items:
+    sent = claude.payload(items, seen_at)  # what ask() sends: the same items, the same clock, no second scan
+    if briefing is not None:
+        pass  # Claude wrote it from this same look
+    elif not items:
         skipped = "nothing to summarise"
         if text:
             print(f"\nClaude step skipped: {skipped}.", file=out)
@@ -392,7 +405,7 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
             )
         started = time.monotonic()
         try:
-            briefing = opts.ask(items, now)
+            briefing = opts.ask(items, seen_at)
             if text:
                 print(f"  done in {time.monotonic() - started:.0f} s", file=out)
         except ClaudeUnavailable as exc:
@@ -400,7 +413,7 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
             if text:
                 print(f"Claude step skipped: {skipped.rstrip('.')}. Writing the local briefing.", file=out)
     if briefing is None:
-        briefing = claude.local_briefing(items, now)
+        briefing = claude.local_briefing(items, seen_at)
     items_by_id = {i.id: i for i in items}
     view = _briefing_view(briefing, items_by_id, home)
     if text:
@@ -412,7 +425,14 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
     if not opts.no_write:
         try:
             result = write_vault(
-                opts.vault, briefing, items, mined.reports, now=now, tz=tz, engine_version=_engine_version()
+                opts.vault,
+                briefing,
+                items,
+                mined.reports,
+                now=now,
+                tz=tz,
+                engine_version=_engine_version(),
+                setup_next=saved is not None,
             )
         except TargetRefused as exc:
             if exc.state is not TargetState.INSTALLED:  # it changed while Claude was working
@@ -426,9 +446,12 @@ def _run_try(opts: TryOptions, out: TextIO) -> int:
 
     if opts.as_json:
         doc = _json_doc(
-            mined.reports, rank.top_by_project(items, now), briefing, result, skipped, refused, home, write_error
+            mined.reports, rank.top_by_project(items, seen_at), briefing, result, skipped, refused, home, write_error
         )
         doc["briefing"] = view
+        if saved:
+            by_claude = briefing if briefing.by == "claude" else None
+            doc["look"] = looks.to_doc(replace(saved, briefing=by_claude))
         print(json.dumps(doc, indent=2, ensure_ascii=False), file=out)
         return 1 if write_error else 0
 

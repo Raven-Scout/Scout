@@ -38,6 +38,7 @@ nonisolated enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
         case SettingsAnchor.engine, SettingsAnchor.runProtection, SettingsAnchor.signIn: self = .engine
         case SettingsAnchor.updates:    self = .updates
         case SettingsAnchor.authorship: self = .general
+        case SettingsAnchor.budget:     self = .runs
         default:                        return nil
         }
     }

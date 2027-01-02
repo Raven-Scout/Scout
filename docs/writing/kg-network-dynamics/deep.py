@@ -23,7 +23,7 @@ import networkx as nx
 import numpy as np
 from scipy import optimize, special, stats
 
-from replay import iter_commits, is_kb_note
+from replay import iter_commits, is_kb_note, run_kind
 from extras import role
 
 WORLD = {"work projects", "people", "owner's personal life", "topics and sources",
@@ -198,7 +198,8 @@ def tail_fit(values):
 # ---- typed layer ---------------------------------------------------------------------------
 
 def typed_layer(s, seed=7):
-    ents = {n for n, v in s["nodes"].items() if v["etype"]}
+    # Scout's own graph takes a note as an entity only when it has both a name and a type
+    ents = {n for n, v in s["nodes"].items() if v["etype"] and v["name"]}
     G = nx.Graph()
     G.add_nodes_from(ents)
     for a, _r, b, _m in s["ont_edges"]:
@@ -326,11 +327,12 @@ def main():
                          "never_by_role": dict(collections.Counter(role(x) for x in never if x in final["nodes"]))}
 
     # how often a note is revised (continuity is by path: a moved note starts over)
-    touches, last_touch = collections.Counter(), {}
+    touches, last_touch, written_by = collections.Counter(), {}, {}
     for c in iter_commits(repo, ref):
         for status, path, _so, _sn, mode in c["changes"]:
             if status != "D" and is_kb_note(path, mode):
                 touches[path] += 1
+                written_by.setdefault(path, run_kind(c["subject"]))
                 last_touch[path] = c["iso"][:10]
     rev = collections.defaultdict(lambda: collections.Counter())
     for x in final["nodes"]:
@@ -339,6 +341,17 @@ def main():
             rev[key]["once"] += int(touches[x] <= 1)
             rev[key]["stale90"] += int((last - D0(last_touch.get(x, days[-1]))).days > 90)
             rev[key]["touches"] += touches[x]
+
+    # of the notes written since the article's first cut (24 Nov), which were linked the same day, by who wrote them
+    writers = {"consolidation": "note runs", "dreaming": "note runs", "briefing": "note runs", "weekend": "note runs",
+               "research": "research runs"}
+    linked_by = collections.defaultdict(collections.Counter)
+    for x, d in first_seen.items():
+        if d >= "2026-11-25":
+            row = linked_by[writers.get(written_by.get(x), "sessions and merges")]
+            row["born"] += 1
+            row["linked_same_day"] += int(first_linked.get(x) == d)
+            row["never_linked"] += int(x not in first_linked)
 
     # is degree just age? (30 Sep: no note had moved for 15 weeks, so age-by-path is clean)
     pre = snaps[max(d for d in days if d <= "2026-09-30")]
@@ -370,6 +383,7 @@ def main():
             "zero_in": sum(1 for v in indeg.values() if v == 0),
         },
         "absorption": absorb,
+        "linked_by_writer_since_25nov": {k: dict(v) for k, v in linked_by.items()},
         "revision": {k: dict(v) for k, v in rev.items()},
         "age_indegree_spearman_30sep": age_rho,
         "typed": {"now": typed_now, "june": typed_jun},

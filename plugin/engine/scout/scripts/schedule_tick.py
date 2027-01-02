@@ -5,6 +5,7 @@ design spec at
 ``~/scout-app/docs/superpowers/specs/2026-05-04-schedule-v2-design.md``
 §4, this module owns the per-tick algorithm:
 
+  0. While the owner has Scout paused (``scout.pause``), do nothing but say the tick ran.
   1. Load the vault ``schedule.yaml`` (or plugin defaults).
   2. Read ``usage-tracker.jsonl`` to build per-slot ``last_fire_ts`` index.
   3. Compute due slots: weekday match + target time passed + last fire older
@@ -65,7 +66,7 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from scout import config as scout_config
-from scout import events, jsonl_log, paths, run_queue, run_state, run_steps, safe_write
+from scout import events, jsonl_log, lost_runs, paths, pause, run_queue, run_state, run_steps, safe_write
 from scout import run_id as run_ids
 from scout.errors import ConfigError
 from scout.events import Event, now_iso
@@ -113,17 +114,20 @@ _LAST_FIRE_CACHE_SCHEMA_VERSION = 1
 # timeout). Nothing was spent on such a run. A run the budget gate skipped (BUDGET_SKIP) is offered
 # again only when the row says a limit that lifts by itself held it (REOFFER_BUDGET_REASONS), once
 # it has: a usage limit at the reset the ledger names, a rate limit or a recent failure after the
-# budget check's backoff (``_budget_backoff``). A cap the owner set (cost_cap, token_cap) is never
-# re-offered, nor is a budget skip from a runner that recorded no reason. A run that did start a
-# session, or that only a person can unblock (an expired login, the gates, the sandbox), is not
-# offered again. Nor is one the retry wrapper resumed from its commits (#937), whatever ended it: its
+# budget check's backoff (``_budget_backoff``), the owner's pause once it is over. A cap the owner
+# set (cost_cap, token_cap) is never re-offered, nor is a budget skip from a runner that recorded no reason. A
+# run that did start a session, or that only a person can unblock (an expired login, the gates, the sandbox),
+# is not offered again. Nor is one the retry wrapper resumed from its commits (#937), whatever ended it: its
 # first attempt had a session, and a new run would start from the top and redo those commits.
+# A run whose runner died partway (a restart, a power cut; #1181) wrote no row: scout.lost_runs writes it, `failed` as
+# `interrupted`, at the start of the tick. It is offered again once it died: one with no commits as a run that did not
+# happen, one with commits only as a run that continues from them (``lost_runs.resume_target``), once.
 REOFFER_SKIPS = frozenset({"skipped_lock", "skipped_lease"})
 REOFFER_FAILURES = frozenset({"auth_race", "org_settings", "start_timeout"})
 BUDGET_SKIP = "skipped_budget"
 # budget_check's codes, and the runners' own for a check that crashed or never started (check_failed),
 # offered again after the same backoff as a recent failure.
-REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "check_failed"})
+REOFFER_BUDGET_REASONS = frozenset({"usage_limit", "rate_limit", "recent_failure", "check_failed", "paused"})
 REOFFER_MAX = 2  # times a slot is offered again for one target: three runs at most
 REOFFER_GAP = _dt.timedelta(minutes=10)  # from the end of the run that did not happen
 CLAUDE_RUNTIME = "claude-code"  # budget_check.DEFAULT_RUNTIME, a run that names no agent runtime
@@ -164,6 +168,7 @@ ASLEEP_SKIPS_FILENAME = "schedule-asleep-skips.json"
 ASLEEP_GAP = _dt.timedelta(minutes=15)
 ON_TIME = _dt.timedelta(minutes=15)
 ASLEEP_REASON = "mac-asleep"
+PAUSED_REASON = "scout-paused"  # the owner had paused Scout (scout.pause) at a skip slot's time
 FIRE_MATCH_SLACK = _dt.timedelta(seconds=120)  # health.FIRE_MATCH_SLACK: a fire and its run's row
 
 # Mode-name rename map applied when reading legacy session-tokens.jsonl rows.
@@ -196,6 +201,7 @@ class SlotCandidate:
     target: _dt.datetime  # tz-aware: today's target, or yesterday's while its missed window is open
     last_fire: _dt.datetime | None  # tz-aware; None if never fired
     attempt: int = 1  # 2 or 3 when the slot already fired for this target and is offered again
+    resumes: str | None = None  # the run that died partway which this one continues from its commits (#1181)
 
 
 @dataclass(frozen=True)
@@ -482,6 +488,7 @@ class Reoffer:
 
     attempt: int | None  # 2 or 3 to offer it now; None to leave it
     why: str
+    resumes: str | None = None  # the run id this offer continues (SlotCandidate.resumes)
 
 
 def _clears_at(
@@ -496,7 +503,8 @@ def _clears_at(
 
     A budget skip waits out what held it, as the budget check does: a usage limit until the reset
     the ledger names (``health.usage_pause``; twice the backoff when it names none), a rate limit
-    with no reset for twice the backoff, a recent failure for the backoff. A cost cap, a token cap
+    with no reset for twice the backoff, a recent failure for the backoff. One the owner's pause held
+    (``paused``) has nothing more to wait out: no tick offers anything until the pause ends. A cost cap, a token cap
     or no reason (an older runner) is final. The limit is the one on the slot's agent runtime:
     ``runtime`` names it when the row doesn't (the budget check runs before the runner resolves it).
     """
@@ -504,8 +512,13 @@ def _clears_at(
         return None
     if row.outcome in REOFFER_SKIPS or (row.outcome == "failed" and row.failure_class in REOFFER_FAILURES):
         return row.finished_at + REOFFER_GAP
+    if row.outcome == "failed" and row.failure_class == lost_runs.FAILURE_CLASS:
+        # Commits that couldn't be counted may be there, and a run from the top would redo them.
+        return None if row.lost_commits is None else row.finished_at + REOFFER_GAP
     if row.outcome != BUDGET_SKIP or row.skip_reason not in REOFFER_BUDGET_REASONS:
         return None
+    if row.skip_reason == "paused":
+        return row.finished_at + REOFFER_GAP
     # A check that crashed (check_failed) waits as a recent failure does.
     clears = row.finished_at + budget_backoff() * (1 if row.skip_reason in ("recent_failure", "check_failed") else 2)
     if row.skip_reason == "usage_limit":
@@ -521,6 +534,8 @@ def _ended_as(row: OutcomeRow) -> str:
     """How ``row`` ended, in the ledger's words."""
     if row.outcome == "failed" and row.failure_class:
         resumed = ", after it was resumed from its commits" if row.resumed else ""
+        if not resumed and row.failure_class == lost_runs.FAILURE_CLASS and row.lost_commits is None:
+            resumed = ", with commits that couldn't be counted"
         return f"failed ({row.failure_class}{resumed})"
     return row.outcome
 
@@ -674,6 +689,7 @@ def _next_attempt(
     killed: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
     killed_again: Callable[[Collection[str]], Killed | None] = lambda _ids: None,
     spawned: Callable[[], Iterable[str]] = tuple,
+    can_resume: Callable[[], bool] = lambda: False,
 ) -> Reoffer:
     """The attempt to make now (2 or 3) for a slot already fired for ``target``, or None to leave it.
 
@@ -693,6 +709,10 @@ def _next_attempt(
     ``spawned`` gives the run ids of the slot's spawns since ``target``: those that left no row count toward
     ``REOFFER_MAX`` with the rows, so a killed run and the rows after it share the cap.
     ``killed_again`` is ``killed`` for a run the run queue started again.
+
+    When one of the slot's runs since ``target`` died after its first commit, the offer continues that run
+    (``Reoffer.resumes``) whatever ended the attempts since, and is made only while ``can_resume`` says the runner
+    would: started from the top it would redo those commits.
     """
     mine = [(i, r) for i, r in enumerate(rows) if r.slot == slot_key and r.finished_at >= target]
     capped = Reoffer(None, f"offered again {REOFFER_MAX} times for this target already")
@@ -704,6 +724,14 @@ def _next_attempt(
         unnamed = sum(1 for _, r in mine if r.run_id is None)
         rowless = sum(1 for rid in spawned() if rid not in named)
         return rowed + max(0, rowless - unnamed)
+
+    def offer(attempt: int, why: str) -> Reoffer:
+        dead = lost_runs.resume_target(r for _, r in mine)
+        if dead is None:
+            return Reoffer(attempt, why)
+        if not can_resume():
+            return Reoffer(None, f"{why}; it made commits, and resuming is off or this vault's runner can't")
+        return Reoffer(attempt, f"{why}; it continues from its commits", resumes=dead.run_id)
 
     def unended(why: str, earlier: int) -> Reoffer:
         # The latest fire has no row. ``earlier`` fires for this target ended with one, each of them cleared.
@@ -717,7 +745,7 @@ def _next_attempt(
         clears = max(dead.at, fired) + REOFFER_GAP
         if now < clears:
             return Reoffer(None, f"{ended}; offered again from {_clock(clears, now)}")
-        return Reoffer(fires + 1, ended)
+        return offer(fires + 1, ended)
 
     # A `queued` row is not how a run ended: the run queue starts that run again, and its own row says (#936).
     # One that is the slot's newest row with no live queue entry behind it (the tick died between the queue's write
@@ -759,7 +787,7 @@ def _next_attempt(
     ended = f"its run ended {_ended_as(last)} at {_clock(last.finished_at, now)}"
     if last_clears is not None and now < last_clears:
         return Reoffer(None, f"{ended}; offered again from {_clock(last_clears, now)}")
-    return Reoffer(fires + 1, ended)
+    return offer(fires + 1, ended)
 
 
 def _compute_due_slots(
@@ -774,6 +802,7 @@ def _compute_due_slots(
     queued_slots: Callable[[], frozenset[str]] | None = None,
     run_events: Callable[[], list[dict[str, Any]]] | None = None,
     busy: Callable[[], bool] | None = None,
+    can_resume: Callable[[], bool] = lambda: False,
 ) -> list[SlotCandidate]:
     """Return slots whose target has passed and that are not blocked by a cooldown.
 
@@ -880,12 +909,20 @@ def _compute_due_slots(
                 killed=killed_for(key, target, prev_fire),
                 killed_again=killed_for(key, target, None),
                 spawned=spawned_for(key, target),
+                can_resume=can_resume,
             )
             if reoffer.attempt is None:
                 note(key, f"{fired}: {reoffer.why}")
                 continue
             candidates.append(
-                SlotCandidate(slot_key=key, slot=slot, target=target, last_fire=prev_fire, attempt=reoffer.attempt)
+                SlotCandidate(
+                    slot_key=key,
+                    slot=slot,
+                    target=target,
+                    last_fire=prev_fire,
+                    attempt=reoffer.attempt,
+                    resumes=reoffer.resumes,
+                )
             )
             note(key, f"offered again: {reoffer.why}")
             continue
@@ -1051,6 +1088,30 @@ def _asleep_skips(
             )
             continue
         kept.append(c)
+    return kept, dropped
+
+
+def _paused_skips(
+    candidates: list[SlotCandidate], *, pauses: list[pause.Pause], now: _dt.datetime
+) -> tuple[list[SlotCandidate], dict[str, Decision]]:
+    """Drop the ``on_miss: skip`` candidates whose time fell in a pause of the owner's (``scout.pause``).
+
+    The same rule as ``_asleep_skips``, judged from the pauses on file, which outlive the pause: so every later
+    tick drops the same target again, and ``_SkipsReported`` keeps it to one event. ``fire`` and ``collapse``
+    slots catch up inside their missed window, as they do when the Mac wakes.
+    """
+    kept: list[SlotCandidate] = []
+    dropped: dict[str, Decision] = {}
+    for c in candidates:
+        if (
+            c.slot.on_miss is OnMissPolicy.SKIP
+            and c.attempt == 1
+            and now.astimezone(_dt.UTC) - c.target > ON_TIME
+            and pause.covering(pauses, c.target) is not None
+        ):
+            dropped[c.slot_key] = Decision(action="skip", reason=PAUSED_REASON)
+        else:
+            kept.append(c)
     return kept, dropped
 
 
@@ -1432,6 +1493,7 @@ def _spawn_runner(
     trigger: str | None = None,
     run_id: str | None = None,
     recorded_spawn: bool = False,
+    resumes: str | None = None,
 ) -> int:
     """Spawn the runner for ``slot_key``. Returns the child PID.
 
@@ -1470,6 +1532,7 @@ def _spawn_runner(
         trigger=trigger,
         run_id=run_id,
         recorded_spawn=recorded_spawn,
+        resumes=resumes,
     )
 
 
@@ -1518,6 +1581,7 @@ def _spawn(
     run_id: str | None = None,
     base_env: Mapping[str, str] | None = None,
     recorded_spawn: bool = False,
+    resumes: str | None = None,
 ) -> int:
     """Start ``runner`` detached with ``SCOUT_FORCE_MODE=<mode>``. Returns the child PID.
 
@@ -1530,6 +1594,8 @@ def _spawn(
     ``UnrecordedSpawn`` is raised instead. A slot offered again is (#919): the next tick counts it, and
     knows it is not the killed run before it, only from that event. On a full disk the fire's own record in
     the usage tracker is lost too, and the slot would otherwise be started on every tick.
+
+    ``resumes`` is the run that died partway which this one continues (``lost_runs.RESUME_ENV``; #1181).
     """
     from scout.schedule import check_runner
 
@@ -1545,6 +1611,9 @@ def _spawn(
     rid = run_id if run_id is not None and run_ids.valid(run_id) else run_ids.mint()
     env[run_ids.ENV] = rid
     env[run_ids.FRESH_ENV] = "1"
+    env.pop(lost_runs.RESUME_ENV, None)  # never one the tick itself was started with
+    if resumes is not None:
+        env[lost_runs.RESUME_ENV] = resumes
     with run_steps.step(vault, "spawn", run_id=rid, mode=mode) as recorded:
         if recorded_spawn and not recorded:
             raise UnrecordedSpawn(f"{where}: its spawn could not be written to {run_steps.FILENAME}; not started")
@@ -2059,6 +2128,23 @@ def _evaluate_triggers(*, vault: Path, log_dir: Path) -> None:
         )
 
 
+def _settle_lost_runs(*, vault: Path, log_dir: Path) -> None:
+    """Write the ledger rows of runs that died partway (:mod:`scout.lost_runs`), so this tick can offer their slots
+    again. Outside a run only, as the other owner steps. Never raises; a failure is an event."""
+    if _in_a_run():
+        return
+    try:
+        for run_id in lost_runs.settle(vault):
+            _emit_event(log_dir, kind="run.interrupted", source="cli:schedule_tick", payload={"run_id": run_id})
+    except Exception as exc:  # noqa: BLE001 - a run that can't be settled must not stop the schedule
+        _emit_event(
+            log_dir,
+            kind="run.settle_failed",
+            source="cli:schedule_tick",
+            payload={"error": f"{type(exc).__name__}: {exc}"},
+        )
+
+
 def _do_tick(
     *,
     vault: Path,
@@ -2068,8 +2154,16 @@ def _do_tick(
     started_at: float,
     gap: AsleepGap | None = None,
 ) -> Event:
+    # A run that died partway first: before anything can start a runner, which would take its lock over, before the
+    # check below commits, which could count as that run's own work, and while paused too, since its evidence can go.
+    _settle_lost_runs(vault=vault, log_dir=log_dir)
     # Before anything that may commit or start a run: what a cut-off run left in git.
     _check_cut_off_run(vault=vault, log_dir=log_dir)
+    paused = pause.active(vault, _now())
+    if paused is not None:
+        # Nothing at all starts: no run, no trigger, no copy. The tick still says it ran, so health sees a live
+        # scheduler, and a slot's missed run is judged by the first tick after the pause.
+        return _finalize_tick(log_dir, _TickResult(), started_at=started_at, paused=paused)
     # Event triggers evaluate first (spec: docs/specs/event-triggers.md §Event flow).
     _evaluate_triggers(vault=vault, log_dir=log_dir)
     _sync_delegates(vault=vault, log_dir=log_dir)
@@ -2092,13 +2186,16 @@ def _do_tick(
         queued_slots=lambda: _queued_slots(vault, now),
         run_events=lambda: _read_run_events(vault),
         busy=busy,
+        can_resume=lambda: lost_runs.can_resume(vault),
     )
     cand_index = candidates_by_key(candidates)
     asleep_already = _read_asleep_skips(state_dir)
     candidates, asleep = _asleep_skips(candidates, gap=gap, now=now, already=asleep_already)
     _record_asleep_skips(state_dir, asleep_already, asleep, cand_index)
+    candidates, while_paused = _paused_skips(candidates, pauses=pause.read(vault), now=now)
     decisions = _apply_miss_rules(candidates, now=now, stand_ins=_stand_ins(schedule, last_fire, now))
     decisions.update(asleep)
+    decisions.update(while_paused)
 
     result = _TickResult()
     reported = _SkipsReported.read(state_dir)
@@ -2139,10 +2236,11 @@ def _do_tick(
         slot = schedule[key]
         target = cand_index[key].target
         attempt = cand_index[key].attempt
+        resumes = cand_index[key].resumes
         run_id = run_ids.mint()
         try:
             # A slot offered again starts only with its spawn written: _spawn's recorded_spawn.
-            pid = _spawn_runner(vault, key, slot, run_id=run_id, recorded_spawn=attempt > 1)
+            pid = _spawn_runner(vault, key, slot, run_id=run_id, recorded_spawn=attempt > 1, resumes=resumes)
         except (FileNotFoundError, OSError, ConfigError) as exc:
             _emit_event(
                 log_dir,
@@ -2186,6 +2284,8 @@ def _do_tick(
                 "run_id": run_id,
                 # Only when the slot is offered again: its earlier run for this target did not happen.
                 **({"attempt": attempt} if attempt > 1 else {}),
+                # Only when it continues a run that died after its first commit.
+                **({"resumes": resumes} if resumes is not None else {}),
             },
         )
         result.fired.append(key)
@@ -2378,7 +2478,9 @@ def _emit_skip_decisions(
         result.skipped.append({"slot_key": k, "reason": d.reason})
 
 
-def _finalize_tick(log_dir: Path, result: _TickResult, *, started_at: float) -> Event:
+def _finalize_tick(
+    log_dir: Path, result: _TickResult, *, started_at: float, paused: pause.Pause | None = None
+) -> Event:
     duration_ms = int((_time.monotonic() - started_at) * 1000)
     return _emit_event(
         log_dir,
@@ -2389,6 +2491,8 @@ def _finalize_tick(log_dir: Path, result: _TickResult, *, started_at: float) -> 
             "skipped": list(result.skipped),
             "deferred": list(result.deferred),
             "duration_ms": duration_ms,
+            # Only while the owner has Scout paused: the tick looked at nothing.
+            **({"paused": True} if paused is not None else {}),
         },
     )
 
@@ -2416,6 +2520,14 @@ def fire_now(slot_key: str) -> Event:
                     "slot_key": slot_key,
                     "error": "lock_held",
                 },
+            )
+        paused = pause.active(vault, _now())
+        if paused is not None:
+            return _emit_event(
+                log_dir,
+                kind="slot.fire_failed",
+                source="cli:schedule_fire_now",
+                payload={"slot_key": slot_key, "error": pause.describe(paused, now=_now())},
             )
         schedule = _load_or_default(vault)
         if slot_key not in schedule:
@@ -2531,11 +2643,11 @@ def run_once(kind: str) -> Event:
     makes a briefing or a consolidation of it.
 
     It takes the tick lock, as ``fire_now`` does, and is refused, never queued, when the run couldn't start now:
-    the tick lock is held, a live process holds the session lock (a run, or scoutctl work such as an upgrade), a
-    runner spawned by a tick, Run now or an earlier run-once has not taken that lock yet (``_starting_run``), or
-    a usage limit holds the runs on the agent runtime it would use. Returns
+    the owner has Scout paused, the tick lock is held, a live process holds the session lock (a run, or scoutctl
+    work such as an upgrade), a runner spawned by a tick, Run now or an earlier run-once has not taken that lock yet
+    (``_starting_run``), or a usage limit holds the runs on the agent runtime it would use. Returns
     ``oneoff.started``, or ``oneoff.failed`` whose ``reason`` is
-    ``unknown_kind``, ``lock_held``, ``run_live``, ``run_starting``, ``usage_limit`` or ``spawn_failed`` and
+    ``unknown_kind``, ``lock_held``, ``paused``, ``run_live``, ``run_starting``, ``usage_limit`` or ``spawn_failed`` and
     whose ``error`` says it in words. Neither is a ``slot.*`` event: health reads those as the schedule's.
     """
     from scout.schedule import ONE_OFF_RUNS
@@ -2554,6 +2666,9 @@ def run_once(kind: str) -> Event:
             return _run_once_refused(
                 log_dir, kind, "lock_held", "the scheduler is starting a run right now; try again in a minute"
             )
+        paused = pause.active(vault, _now())
+        if paused is not None:
+            return _run_once_refused(log_dir, kind, "paused", pause.describe(paused, now=_now()))
         live = _live_run_mode(vault)
         if live is not None:
             what = f"a {live} run is" if live else "another run is"
@@ -2626,18 +2741,23 @@ def explain() -> str:
         queued_slots=lambda: _queued_slots(vault, now),
         run_events=lambda: _read_run_events(vault),
         busy=busy,
+        can_resume=lambda: lost_runs.can_resume(vault),
     )
     cand_index = candidates_by_key(candidates)
     kept, asleep = _asleep_skips(
         candidates, gap=_asleep_gap(_read_tick_seen(state), now), now=now, already=_read_asleep_skips(state)
     )
+    kept, while_paused = _paused_skips(kept, pauses=pause.read(vault), now=now)
     decisions = _apply_miss_rules(kept, now=now, stand_ins=_stand_ins(schedule, last_fire, now))
     decisions.update(asleep)
+    decisions.update(while_paused)
     _hold_reoffers(decisions, cand_index, busy)
     winner = _filter_winner_by_priority(schedule, decisions)
     reported = _SkipsReported.read(state)
 
     lines = [f"Schedule at {now.strftime('%a %Y-%m-%d %H:%M %Z').strip()} (nothing is started or recorded):"]
+    if (paused := pause.active(vault, now)) is not None:
+        lines.append(f"{pause.describe(paused, now=now)}. No slot below starts before then.")
     for key, slot in schedule.items():
         cand = cand_index.get(key)
         decision = decisions.get(key)

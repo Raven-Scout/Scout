@@ -85,6 +85,8 @@ _TABLE: dict[str, _Rule] = {
     # Runs failing, paused or skipped.
     "runs.failing": ((BROKEN, FIX), INVESTIGATE),
     "runs.paused": (FYI, None),
+    "runs.paused_by_owner": (FYI, None),
+    "runs.pause_unreadable": (BROKEN, None),
     "runs.failed_today": (FYI, INVESTIGATE),
     "runs.recurring": (FIX, INVESTIGATE),
     "runs.hollow_ok": (FIX, INVESTIGATE),
@@ -137,6 +139,8 @@ _TABLE: dict[str, _Rule] = {
     "delegate.sync_stalled": (FIX, SYNC_DELEGATE),
     "delegate.inbox_untaken": (FIX, INVESTIGATE),
     "delegate.inbox_state": (FIX, INVESTIGATE),
+    "delegate.inbox_batches": (FIX, INVESTIGATE),
+    "delegate.inbox_stray": (FIX, INVESTIGATE),
     "delegate.state_unverified": (FIX, INVESTIGATE),
     "delegate.state_unreadable": (FIX, INVESTIGATE),
     # Research from Agnes (scout.repo_research).

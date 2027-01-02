@@ -1,7 +1,7 @@
 # Delegate inbox: bulk review and wider edits — design
 
-Status: **partly shipped.** Phase 0 (§3) is on `main` in #1043 (2026-12-14). P1 to P5 (§14) are not
-built, and each starts only on the maintainer's go. The maintainer accepted every recommendation on
+Status: **partly shipped.** Phase 0 (§3) is on `main` in #1043 (2026-12-14). P1 (§14) is built: the engine and
+the contract, with no app view. P2 to P5 are not built, and each starts only on the maintainer's go. The maintainer accepted every recommendation on
 2026-12-12 (§15, D1–D12). Calls the spec author made are marked *(author's call)*.
 
 Builds on: the vault-access spec (`2026-10-31-vault-access-for-agents-design.md`, #550, §7) and #718,

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from scout import lost_runs
 from scout.health import read_outcomes
 from scout.sandbox import run_check
 from scout.schedule import Schedule
@@ -155,3 +156,17 @@ def test_a_real_tick_checks_it_before_any_run_starts(tmp_path: Path, monkeypatch
     assert rig.git("rev-parse", f"HEAD:{PROTECTED}") == before
     assert not rig.run().wait(timeout=90)
     assert read_outcomes(rig.vault)[-1].integrity == "restored", rig.log()
+
+
+def test_the_restore_is_not_one_of_the_cut_off_runs_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = Rig(tmp_path, monkeypatch)
+    before = rig.git("rev-parse", f"HEAD:{PROTECTED}")
+    # A commit is dated to the second, and the seed must be older than the run.
+    time.sleep(1.1)
+    rig.cut_off()
+    monkeypatch.setattr(st, "_load_or_default", lambda _v: Schedule({}))
+    monkeypatch.setattr(lost_runs.settle, "__kwdefaults__", {"now": None, "notify": lambda _v: None})
+    st.run()
+    assert rig.git("rev-parse", f"HEAD:{PROTECTED}") == before
+    (row,) = read_outcomes(rig.vault)
+    assert (row.failure_class, row.lost_commits) == ("interrupted", 1)

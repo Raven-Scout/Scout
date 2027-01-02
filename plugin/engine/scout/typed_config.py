@@ -169,6 +169,7 @@ _KB_LINT_REPORT_EXCLUDE: Final[list[str]] = [
     "action-items/topic-names.md",
     "action-items/dismissed.md",
     "knowledge-base/from-agents/**",
+    "knowledge-base/personal/imported/**",
     "action-items/backlog.md",
 ]
 _NARRATION_MARKERS: Final[list[dict[str, object]]] = [

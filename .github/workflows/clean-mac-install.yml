@@ -1,0 +1,88 @@
+name: clean-mac-install
+
+# A real first install of Scout's engine by the app's own installer, then a real upgrade to this
+# commit's engine, on a Mac that has never had Scout (#357): one of GitHub's throwaway runners, with
+# the real Claude Code, not signed in. CleanMacInstallTests holds the steps and what must be true.
+#
+# It starts by itself on every push to a release branch, like e2e-self-update, because it takes one of
+# the few Macs GitHub gives us at once, and on a pull request that changes the check itself; run it from
+# the Actions tab for any other branch. Not a gate: neither a required check nor in release.sh's REQUIRED_CI.
+on:
+  push:
+    branches: ["release/v*"]
+  pull_request:
+    paths:
+      - .github/workflows/clean-mac-install.yml
+      - .github/scripts/older-engine.sh
+      - apps/macos/ScoutTests/Engine/CleanMacInstallTests.swift
+  workflow_dispatch:
+    inputs:
+      older:
+        description: "Release to install first (empty: the newest vX.Y.Z older than this branch's version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clean-mac-install-${{ github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  install:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the older release's tag
+          persist-credentials: false
+      - name: Select newest Xcode
+        run: |
+          newest="$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | grep -E '/Xcode_[0-9.]+\.app$' | sort -V | tail -1)"
+          [ -z "$newest" ] || sudo xcode-select -s "$newest/Contents/Developer"
+      # The way a new user gets it. It lands in ~/.local/bin, where the app looks first.
+      - name: Install Claude Code
+        run: |
+          curl -fsSL https://claude.ai/install.sh -o "$RUNNER_TEMP/install-claude.sh"
+          bash "$RUNNER_TEMP/install-claude.sh"
+          "$HOME/.local/bin/claude" --version
+      - name: Make the older release's engine
+        env:
+          OLDER: ${{ inputs.older }}
+        run: .github/scripts/older-engine.sh "$RUNNER_TEMP/older" "$OLDER"
+      - name: Install, then upgrade
+        working-directory: apps/macos
+        env:
+          TEST_RUNNER_SCOUT_CLEAN_MAC_OLDER_ENGINE: ${{ runner.temp }}/older
+          TEST_RUNNER_GITHUB_ACTIONS: "true"
+          TEST_RUNNER_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project Scout.xcodeproj \
+            -scheme Scout \
+            -destination 'platform=macOS' \
+            -only-testing:ScoutTests/CleanMacInstallTests \
+            -resultBundlePath TestResults-clean.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee xcodebuild-clean.log
+          # A suite that didn't run passes too: say so instead.
+          grep -q "a first install works, and a newer app upgrades it.* passed" xcodebuild-clean.log \
+            || { echo "::error::the clean install test did not run"; exit 1; }
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clean-mac-install
+          path: |
+            apps/macos/TestResults-clean.xcresult
+            apps/macos/xcodebuild-clean.log
+            ~/.local/state/scout/install.log
+            ~/.local/state/scout/engine.json
+            ~/.claude/plugins/known_marketplaces.json
+            ~/.claude/plugins/installed_plugins.json
+          if-no-files-found: warn

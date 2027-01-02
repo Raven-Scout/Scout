@@ -326,8 +326,9 @@ struct TodayFocusSection: View {
 // MARK: - Runs
 
 /// The Runs card: the next run, large, with how long until it and the one "Run now" menu; the
-/// runs after it; and, beside them, the last few runs with how they ended. The whole history
-/// is on Health, one link away.
+/// runs after it; and, beside them, the last few runs with how they ended. Its first line says
+/// what today's runs cost against the daily budget, and a run skipped for being over budget is
+/// said under it, with the offer to raise the budget. The whole history is on Health, one link away.
 struct TodayRunsSection: View {
     @EnvironmentObject var state: AppState
     /// The two halves sit side by side; below `ControlCenterView.sectionsBesideFrom` they stack.
@@ -336,10 +337,13 @@ struct TodayRunsSection: View {
     static let accessibilityIdentifier = "today-runs"
     /// The next run's line, for the page tests.
     static let nextIdentifier = "today-next"
+    /// Today's spend against the daily budget, for the page tests.
+    static let spendIdentifier = "today-spend"
 
     var body: some View {
         // `MinuteTick`: the countdown, "tomorrow", and a run whose time has just passed.
-        Observing(state.scheduleService, state.runLedgerService, state.sessionLogService, MinuteTick.shared) { content }
+        Observing(state.scheduleService, state.runLedgerService, state.sessionLogService,
+                  state.scoutUsageService, state.budgetSettingsService, MinuteTick.shared) { content }
     }
 
     @ViewBuilder private var content: some View {
@@ -347,10 +351,20 @@ struct TodayRunsSection: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 TodaySectionHeader(title: "Runs")
+                if let spend = TodayBudget.spendLine(state) {
+                    Text(spend)
+                        .font(DS.font(.caption))
+                        .foregroundStyle(DS.Ink.p3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(Self.spendIdentifier)
+                }
                 Spacer(minLength: 0)
                 Button(ControlCenterView.healthLinkTitle) { state.requestedSidebar = .health }
                     .buttonStyle(.ds(.link, size: .small))
                 .help("The run history, every run with its details, usage and connectors")
+            }
+            if let skipped = TodayBudget.latestOverBudgetSkip(state.runLedgerService.ledger?.runs ?? []) {
+                BudgetSkipOffer(entry: skipped)
             }
             if sideBySide {
                 HStack(alignment: .top, spacing: 24) {

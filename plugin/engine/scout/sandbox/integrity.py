@@ -36,6 +36,12 @@ A path the run's commit touched stays the run's even if an owner commit touched 
 start content (fail closed). Without that record the check stays as conservative as before: every change is the
 run's, with only the snapshot-time worktree exemption above.
 
+The owner's settings are the exception to that (Jordan, 2026-12-30). After a run known to have had no sandbox
+(:data:`NO_SANDBOX`), a changed ``scout-config.yaml`` is reported in one log line and neither put back nor a finding:
+the owner may have saved it while the run was going, and putting it back protects nothing, because that run could have
+written the file on disk, which this check never touches. Every other protected file, and a run whose sandbox was
+enforced or isn't known, is handled as above.
+
 Whatever the attribution, a restore commit is never written onto a branch that another work tree has checked out
 now (worktrees made during the run included): it would move that session's HEAD under it and leave its tree
 looking dirty. Such a branch is reported as still holding the change (``unrestored``, health red), naming the
@@ -67,6 +73,10 @@ SNAPSHOT_VERSION = 1
 REF_PREFIXES = ("refs/heads/", "refs/tags/", "refs/stash", "refs/replace/")
 # An unmerged index entry's key: the path, then this, then its stage (a NUL can't be in a git path).
 STAGE_SEP = "\0"
+# The owner's settings, which a run without a sandbox leaves as they are now (normalised, vault-relative).
+SETTINGS_FILE = "scout-config.yaml"
+# The runner's SCOUT_SANDBOX_STATUS values of a run that goes on without one.
+NO_SANDBOX = frozenset({"off", "unavailable", "conflict"})
 GIT_TIMEOUT_S = 60
 _OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
@@ -97,6 +107,9 @@ class Result:
     # Changed during the run, but in no commit the run's broker made, under a run whose only way into git was that
     # broker: not the run's doing, so neither put back nor a finding. where ("HEAD", "index", a ref) -> paths.
     foreign: dict[str, list[str]] = field(default_factory=dict)
+    # The owner's settings changed during a run without a sandbox: they may be the owner's own edit, and that run could
+    # have written the file anyway, so neither put back nor a finding. where ("HEAD", "index", a ref).
+    settings_kept: list[str] = field(default_factory=list)
     # A branch the run changed that another worktree has checked out: reported, never rewritten. ref -> worktree.
     held_by: dict[str, str] = field(default_factory=dict)
     reason: str = ""
@@ -133,8 +146,17 @@ class Result:
             "commits)"
             for where, paths in sorted(self.foreign.items())
         ]
+        if self.settings_kept:
+            where = ", ".join(sorted(self.settings_kept))
+            out.append(
+                f"integrity check: {SETTINGS_FILE} changed during the run (in {where}); "
+                "the run had no sandbox, so it can't be told from your own edit: left as it is now (if you didn't "
+                "change it, check its recent commits)"
+            )
         if self.status == "clean" or (self.names and not self.changed):
             done = "protected tracked files unchanged" if not self.foreign else "this run changed no protected file"
+            if self.settings_kept:
+                done = "no other protected tracked file changed"
             return [*out, f"integrity check: {done}"]
         for where, paths in sorted(self.changed.items()):
             out.append(
@@ -569,6 +591,8 @@ def _verify(vault: Path, start: dict, env: Mapping[str, str], label: str, record
     # A worktree's HEAD and index vouch for its branch only if the run couldn't write them: under an enforced
     # sandbox. The runner exports the status it started claude with; the run can't change the runner's env.
     trust_worktrees = env.get("SCOUT_SANDBOX_STATUS") == "enforced"
+    # Only a run known to have had no sandbox: a status that is missing or new keeps the stricter rule.
+    keep_settings = record is None and env.get("SCOUT_SANDBOX_STATUS") in NO_SANDBOX
     result = Result("clean")
     head, branch = _head(vault, genv)
     # The vault's own branch is the run's: no linked worktree vouches for it, even one that has it checked out too,
@@ -579,11 +603,19 @@ def _verify(vault: Path, start: dict, env: Mapping[str, str], label: str, record
     elsewhere = _checked_out_elsewhere(vault, genv)
     runs_paths: set[str] = set()  # normalised: every protected path a commit of the run's broker touched
 
+    def without_settings(where: str, paths: list[str]) -> list[str]:
+        if not keep_settings:
+            return paths
+        rest = [p for p in paths if _norm(_plain(p)) != SETTINGS_FILE]
+        if len(rest) != len(paths):
+            result.settings_kept.append(where)
+        return rest
+
     def the_runs(where: str, tip: str, paths: list[str]) -> list[str]:
         # With a broker record, only what a commit the run's broker made touched is the run's; the rest happened
         # during the run but not by it. Without one, every change is the run's, as before.
         if record is None:
-            return paths
+            return without_settings(where, paths)
         mine = _runs_paths(vault, tip, paths, start, record, genv)
         runs_paths.update(_norm(p) for p in mine)
         if others := [p for p in paths if p not in mine]:
@@ -622,7 +654,7 @@ def _verify(vault: Path, start: dict, env: Mapping[str, str], label: str, record
             result.restored["HEAD"] = _restore_ref(vault, "HEAD", head, head, head_entries, paths, genv, label)
     want_index: Entries = start["index"]
     have_index = _index_entries(vault, scope_list, genv)
-    index_paths = _diff(want_index, have_index)
+    index_paths = without_settings("index", _diff(want_index, have_index))
     if index_paths and record is not None:
         # The run couldn't write the index itself; its broker's commits stage only the paths they commit. So an
         # entry is the run's only for a path its commits touched (it goes back with the branch); any other changed

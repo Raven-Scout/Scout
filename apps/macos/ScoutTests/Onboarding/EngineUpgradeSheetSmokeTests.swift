@@ -12,7 +12,7 @@ struct EngineUpgradeSheetTests {
             .ensureUv: InstallProgress(step: .ensureUv, status: .done, log: "/u"),
             .buildVenv: InstallProgress(step: .buildVenv, status: .failed("x"), log: "install-venv.sh failed: boom"),
         ]
-        #expect(EngineUpgradeSheet.failure(progress: failed, error: "ignored") == "Build Python environment failed: install-venv.sh failed: boom")
+        #expect(EngineUpgradeSheet.failure(progress: failed, error: "ignored") == "Set up Scout's own Python failed: install-venv.sh failed: boom")
         #expect(EngineUpgradeSheet.failure(progress: [:], error: "Claude Code wasn't found") == "Claude Code wasn't found")
         #expect(EngineUpgradeSheet.failure(progress: [.verify: InstallProgress(step: .verify, status: .running, log: "")], error: nil) == nil)
     }
@@ -63,10 +63,10 @@ extension EngineUpgradeSheetTests {
         ]
         let text = EngineUpgradeSheet.copyText(title: "Updating the Scout engine to 0.11.0", progress: progress, error: nil)
         #expect(text.hasPrefix("Updating the Scout engine to 0.11.0"))
-        #expect(text.contains("- Get uv (Python): Done"))
-        #expect(text.contains("- Build Python environment: Failed"))
-        #expect(text.contains("- Verify: Not started"))
-        #expect(text.hasSuffix("Build Python environment failed: install-venv.sh failed: boom"))
+        #expect(text.contains("- Download a helper program (uv): Done"))
+        #expect(text.contains("- Set up Scout's own Python: Failed"))
+        #expect(text.contains("- Final check: Not started"))
+        #expect(text.hasSuffix("Set up Scout's own Python failed: install-venv.sh failed: boom"))
     }
 
     /// Ruling 69 I4: target == installed reads as a repair.

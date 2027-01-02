@@ -13,16 +13,25 @@ The vault is a folder tree of **small, linked documents**, not a journal. A git 
 
 | What you have | Where it goes | Budget |
 |---|---|---|
-| A meeting, doc, PR or decision thread worth keeping | **Source note** `knowledge-base/sources/YYYY-MM/<YYYY-MM-DD>-<slug>.md`. Frontmatter: `kind` (meeting\|doc\|thread\|pr\|email\|other), `date`, `url` or connector id, `participants` (wikilinks). Body: what was said, key quotes, decisions. Write once; later edits are corrections only. | 8 KB |
+| A meeting, doc, PR or decision thread worth keeping | **Source note** `knowledge-base/sources/YYYY-MM/<YYYY-MM-DD>-<slug>.md`. Frontmatter: `kind` (meeting\|doc\|thread\|pr\|email\|other), `date`, `url` or connector id, `participants`, `project`. Body: what was said, key quotes, decisions. Write once; later edits are corrections only. | 8 KB |
 | Durable knowledge: how a system works, an org or commercial fact, a domain concept | **Topic note** `knowledge-base/projects/<name>/knowledge/<topic>.md`, or `knowledge-base/topics/<domain>/<topic>.md` if it spans projects; rewritten in place as understanding improves. **Every paragraph cites** a source note or a permalink. A topics domain has `<domain>/<domain>.md` as its index (never `index.md`). Search first (`scripts/scoutctl kb search <term>`); create one only when none fits. | 10 KB |
 | Current status, next dates, decisions, open questions, people | **Project page** `knowledge-base/projects/<name>/<name>.md`, one screen per [[docs/kb-page-standard]]: current state only, linking to topics and sources. Dated decisions go in `knowledge/<name>-decisions.md`. | 15 KB |
-| Something {{USER_NAME}} must do | **One action-item line** in today's daily file (see the action-items phase) **plus its context note** `action-items/context/<TAG>.md`: what and why, status, blocker, evidence, links to project/topic/source notes. Edit the note in place; list notes with `scripts/scoutctl kb files --all --glob 'action-items/context/*.md'`, read one with `scripts/scoutctl kb read <path>`. | line ≤ 500 chars + one sub-bullet; note ≤ 15 KB |
+| Something {{USER_NAME}} must do | **One action-item line** in today's daily file (see the action-items phase) **plus its context note** `action-items/context/<TAG>.md`: what and why, status, blocker, evidence, links to project/topic/source notes. Edit the note in place; look one up with `scripts/scoutctl kb files --all --glob 'action-items/context/<TAG>*.md'`, read one with `scripts/scoutctl kb read <path>`. | line ≤ 500 chars + one sub-bullet; note ≤ 15 KB |
 | What this run did | **The commit message**, plus **one row** in `knowledge-base/session-log/YYYY-MM.md` | row ≤ 500 chars |
 | A person, org or technology record | Entity file under `people/`, `ontology/entities/`, `personal/`. Topic notes link to entities and never duplicate them. | 10 KB |
 
 **Source-worthiness:** a meeting {{USER_NAME}} attended with decisions or new facts, a doc or PR that changes understanding, or a thread where a decision was made. Routine messages get no source note; a topic note may cite their permalink directly.
 
 **Project folders:** only `<name>.md` at the top; everything else in `knowledge/`, `documents/`, `research/` or `archive/` ([[docs/kb-page-standard]]). `topics/<domain>/` is only for subjects that span projects.
+
+### Properties that link a note
+
+`scoutctl kb via` follows these, so every source, topic, knowledge and research note has them beside its usual frontmatter (`domain`, `as_of`…): one quoted wikilink per list item, nothing else in the item (a role goes in the body). Leave out a property that doesn't apply; never guess one.
+
+- **`participants`** (not `attendees`): `"[[people/<slug>|<Full Name>]]"`, or the plain full name if `scripts/scoutctl kb name-lookup <name>` finds no entity. In two other source notes already? Create the entity file and link it. Unsure who it is? Plain name, plus a `review-queue.md` row.
+- **`project`**: `"[[projects/<name>/<name>]]"`, a list when several.
+- **`parent`** (in `topics/<domain>/`): `"[[topics/<domain>/<domain>]]"`. That index needs frontmatter too (`kind: index`), or nothing links to it.
+- **`related`**: up to five notes this one builds on or contradicts.
 
 ### Rules
 

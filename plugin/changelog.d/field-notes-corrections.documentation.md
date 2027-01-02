@@ -1,0 +1,1 @@
+- **Field notes**: corrected the knowledge-base accuracy article. No sampled claim was false when written, and the evening runs are not shown to be less accurate. The graph and mistake-log articles now give both causes of the summer freeze, and the three articles link to each other. Picking a category in the two square charts now highlights it instead of fading every square.

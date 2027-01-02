@@ -109,11 +109,13 @@ first.** The two have different languages, test runners, and release flows.
     | `changes.json`, `engagement.json`, `changes-digest.json` | `scoutctl changes --json`, `engagement --json`, `changes digest --json` | `test_changes_contract.py` | `ChangesContractTests` |
     | `lab-list.json`, `lab-list-detached.json`, `lab-thread.json` | `scoutctl lab list --json`, `lab show --json` (`scout/lab/summary.py`) | `test_lab_contract.py` | `LabContractTests` |
     | `kb-usage.json` | `scoutctl kb usage --json` (`scout/kb/usage/report.py`) | `test_kb_usage_contract.py` | no app reader yet |
+    | `kb-undo.json` | `scoutctl kb undo … --json` (`scout/kb/undo.py`) | `test_kb_undo_contract.py` | `KBUndoReport` (`KBUndoTests`) |
     | `delegate-status.json` | `scoutctl delegate status --json` (#550) | `test_delegate_status_contract.py` | Agent copies card, `DelegateStatus.parse` (`DelegateStatusTests`) |
-    | `inbox-review.json` | `scoutctl inbox review … --json` (#550 V4b3) | `test_inbox_review_contract.py` | `InboxReviewTests` |
-    | `research-review.json` | `scoutctl inbox review research … --json` | `test_research_review_contract.py` | no app reader yet |
+    | `inbox-review.json` | `scoutctl inbox review … --json` (#550 V4b3) | `test_inbox_review_contract.py` | `InboxReviewTests`, `InboxBatchesTests` |
+    | `research-review.json` | `scoutctl inbox review research … --json` | `test_research_review_contract.py` | `InboxReviewTests` |
     | `claude-auth.json` | `scoutctl auth status \| sign-in \| verify \| clear --json` (#894) | `test_claude_auth_contract.py` | `ClaudeSignIn` (`ClaudeSignInTests`) |
     | `resolve-prompt.json` | `scoutctl health resolve-prompt <kind> <key> --json` | `test_resolve_prompt_contract.py` | `ResolvePrompt.parse` (`ResolvePromptContractTests`) |
+    | `first-look.json` | `scoutctl try --json` (`scout/first_run/run.py`) | `test_first_look_contract.py` | `FirstLook.parse` (`FirstLookTests`) |
     | `run-progress.alive` | `.scout-logs/.scout-session.lock.alive` from `scoutctl progress watch` | `test_run_progress.py` | `RunProgress` (`RunProgressTests`) |
 
     Every JSON document is versioned by `schema_version`. `connector-alerts.log`
@@ -175,6 +177,9 @@ cd plugin/engine
   gone.
 - Tests of the helper point it elsewhere with `SCOUT_BUILD_LOCK_DIR`; never
   test against the real lock directory.
+
+Quick check before a push: `scripts/check.py` runs the linters, the generated-file checks and the tests that import or
+name what changed (`scripts/affected-tests.py --direct`); under the lock, `scripts/build-lock.py -- scripts/check.py`.
 
 Which tests to run: `scripts/affected-tests.py [BASE]` prints the engine test
 files a change can reach (relative to `plugin/engine`), or `tests/` when it

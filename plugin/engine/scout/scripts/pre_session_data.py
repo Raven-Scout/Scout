@@ -36,7 +36,7 @@ import subprocess
 import sys
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +106,10 @@ class SessionContext:
     # The lab's threads (session_context_kb.lab_block): status, question counts, unanswered owner
     # comments, planned/due experiments. {"schema_version", "threads": [...], "needs_you": {...}}.
     lab: dict[str, Any] = field(default_factory=dict)
+    # The changes to notes the owner took back (`scoutctl kb undo`) that still stand, newest first, each labelled, with
+    # the owner's reason and the change as a diff (session_context_kb.undone_changes): {"changes", "total",
+    # "truncated"}. A run doesn't make one again without new evidence. None when git couldn't say.
+    undone_changes: dict[str, Any] | None = field(default_factory=dict)
     # Optional engine-precomputed graph context per active project (Arm C / kb.precompute_graph_context):
     # typed + co-mentioned people, ranked knowledge/ notes, and open link gaps; {} when disabled.
     graph_context: dict[str, Any] = field(default_factory=dict)
@@ -115,7 +119,7 @@ class SessionContext:
     kb_file_dates: dict[str, dict[str, str]] = field(default_factory=dict)
     pr_authored: list[dict] = field(default_factory=list)
     pr_review_requested: list[dict] = field(default_factory=list)
-    # One row per task entity: its frontmatter fields, "path" and "visibility".
+    # One row per task entity that isn't finished: its frontmatter fields, "path" and "visibility".
     personal_tasks: list[dict[str, Any]] = field(default_factory=list)
     # The user's own Linear actions since the last run (scout.linear_activity): one row per issue,
     # {"identifier", "title", "url", "state", "actions", "last_at"}. None unless the status is
@@ -148,6 +152,8 @@ class SessionContext:
     # What the owner's agents changed in today's file (#550 V4b, spec §7.1b), read from the signed inbox state,
     # never from git messages a run could forge: {"delegate", "op", "tag", "date", "commit", "ulid", "at"}.
     # Ids only: agent text never reaches a run. `phases/core/action-items.md` credits these, never the owner.
+    # And what the owner accepted in `inbox review` today or yesterday, with "review": true:
+    # {"delegate", "landing", "path", "visibility", "subject", "batch", "commit", "ulid", "at"}.
     delegate_changes: list[dict[str, Any]] = field(default_factory=list)
     # How many research notes from agents wait for the owner's review (scout.research_review). The number alone: a run
     # may not read the notes, nor be told what they are about.
@@ -393,14 +399,20 @@ def _query(graph: Any | None, type_: str) -> list[dict[str, Any]]:
 
 
 def get_personal_tasks(scout_dir: Path, reader: str | None = None, *, graph: Any = _LOAD) -> list[dict[str, Any]]:
-    """Every task entity, labelled, from the engine's ``KnowledgeGraph``.
+    """Every task entity that isn't finished, labelled, from the engine's ``KnowledgeGraph``.
 
     Was the vault ``parser.py query --type task`` text, which needed a
     ``python3`` (and now ``scoutctl``) on PATH. Each row is the entity's
     frontmatter plus ``path`` and ``visibility``. Empty on any failure, and
     for a reader that sees nothing. ``graph`` is one already loaded (None: none).
+
+    Finished tasks (a status in ``surface_rules.TERMINAL``) stay in the vault for good, so with them
+    the list grew every week, until it pushed the useful parts out of the file.
     """
-    out = [task_row(entity) for entity in _query(_graph(scout_dir, reader) if graph is _LOAD else graph, "task")]
+    from scout.action_items.surface_rules import finished
+
+    rows = [task_row(entity) for entity in _query(_graph(scout_dir, reader) if graph is _LOAD else graph, "task")]
+    out = [row for row in rows if not finished(row)]
     return sorted(out, key=lambda r: r["path"])
 
 
@@ -572,6 +584,7 @@ def gather(
         past_due_source=past_due_source,
         project_knowledge=project_rows,
         people_context=people,
+        undone_changes=get_undone_changes(target, reader) if full else {},
         lab=get_lab_section(target, reader, labels),
         graph_context=get_graph_context_section(target, reader, labels, graph, now_dt.date()),
         fact_check_targets=fact_check,
@@ -614,6 +627,16 @@ def get_kb_sections(
     return projects, people
 
 
+def get_undone_changes(scout_dir: Path, reader: str) -> dict[str, Any] | None:
+    """The undone changes for the session context; None when they can't be read, so a run asks for itself."""
+    from scout.scripts import session_context_kb as kbs
+
+    try:
+        return kbs.undone_changes(scout_dir, reader)
+    except Exception:
+        return None
+
+
 def get_lab_section(scout_dir: Path, reader: str, labels: dict[str, str]) -> dict[str, Any]:
     """The lab block for the session context; ``{}`` for a reader that sees nothing or when it can't be built."""
     from scout.scripts import session_context_kb as kbs
@@ -643,31 +666,42 @@ def get_graph_context_section(
 
 
 def get_delegate_changes(scout_dir: Path, day: date) -> list[dict[str, Any]]:
-    """Each change an agent's proposal made to ``day``'s daily file that still stands (applied, not reverted),
-    from the signed inbox state. Empty with no inbox, or a state that doesn't verify: never a guess."""
+    """Each change an agent's proposal made to ``day``'s daily file that still stands (applied, not reverted), and
+    each proposal the owner accepted that day or the day before (``review: true``), from the signed inbox state.
+    Empty with no inbox, or a state that doesn't verify: never a guess. Ids, paths and times, never agent text."""
     from scout import delegate_inbox
+    from scout.delegate_batches import _landing, _path
 
     try:
         state = delegate_inbox.load_state(scout_dir)
     except Exception:  # noqa: BLE001 - no trusted state, no rows
         return []
+    since = day - timedelta(days=1)
     rows: list[dict[str, Any]] = []
     for delegate, applied in sorted(state.applied.items()):
         for ulid, entry in sorted(applied.items()):
-            if entry.get("outcome") != "applied" or entry.get("date") != day.isoformat():
-                continue
-            rows.append(
-                {
-                    "delegate": delegate,
-                    "op": entry.get("op"),
-                    "tag": entry.get("tag"),
-                    "date": entry.get("date"),
-                    "commit": entry.get("commit"),
-                    "ulid": ulid,
-                    "at": entry.get("at"),
-                }
-            )
+            row = {"delegate": delegate, "commit": entry.get("commit"), "ulid": ulid, "at": entry.get("at")}
+            address = {k: entry.get(k) for k in ("op", "tag", "date")}
+            if entry.get("outcome") == "applied" and entry.get("date") == day.isoformat():
+                rows.append({**row, **address})
+            elif entry.get("outcome") == "accepted" and _decided_on(scout_dir, entry.get("at")) in (since, day):
+                landing = {"landing": _landing(entry), "path": _path(entry), "subject": entry.get("subject")}
+                rows.append({**row, "review": True, **landing, "batch": entry.get("batch")})
+    reviewed = sorted({str(r["path"]) for r in rows if r.get("path")})
+    labels = visibility_map(scout_dir, "autonomous", reviewed, who="pre-session-data") if reviewed else {}
+    for r in rows:
+        if r.get("review"):
+            r["visibility"] = labels.get(str(r["path"]), "private")
     return rows
+
+
+def _decided_on(scout_dir: Path, at: object) -> date | None:
+    """The vault's own day an inbox decision was made on, from its UTC stamp; None when it doesn't read as one."""
+    try:
+        when = datetime.fromisoformat(str(at))
+        return when.astimezone(scout_config.resolve_timezone(scout_dir)).date() if when.tzinfo else None
+    except Exception:  # noqa: BLE001 - a stamp that doesn't read names no day
+        return None
 
 
 def get_telegram_pending(scout_dir: Path, *, now: datetime | None = None) -> list[int]:

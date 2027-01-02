@@ -208,6 +208,24 @@ def test_narrowed_and_agent_readers_never_leak_hidden_notes_or_placeholders(tmp_
     assert not (unresolved_targets & {"Sam", "Sammy", "people/sam", "trading/positions"})
 
 
+@pytest.mark.parametrize(
+    ("name", "link"), [("Отчёт", "отчет"), ("Отчёт", "ОТЧЁТ"), ("Řešení", "RESENI"), ("顧客 会議", "顧客-会議")]
+)
+def test_a_link_to_a_hidden_note_in_any_script_leaves_nothing(tmp_path: Path, name: str, link: str) -> None:
+    clear_frontmatter_cache()
+    vault = tmp_path / "vault"
+    _write(vault, "scout-config.yaml", "schema_version: 1\n")
+    _write(vault, "knowledge-base/topics/kept.md", f"---\nvisibility: private\ntitle: {name}\n---\n# {name}\n")
+    _write(vault, "knowledge-base/topics/open.md", f"# Open\n[[{link}]] and [[Nothing here]]\n")
+
+    def targets(reader: str) -> set[str]:
+        graph = build_property_graph(vault, reader, include_body=True, body_scope="")
+        return {str(e["dst"]) for e in graph.edges}
+
+    assert targets("owner") == {"knowledge-base/topics/kept.md", "unresolved:Nothing here"}
+    assert targets("elsewhere") == {"unresolved:Nothing here"}
+
+
 def test_cli_kb_export_preserves_default_json_and_supports_jsonl(sample_vault: Path) -> None:
     runner = CliRunner()
 

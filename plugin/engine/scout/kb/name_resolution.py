@@ -34,19 +34,21 @@ from __future__ import annotations
 
 import os
 import re
-import unicodedata
 import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from scout.kb import word_forms
 from scout.kb.ontology import KnowledgeGraph
 
 #: How many candidate or suggested names a message shows.
 SHOWN = 10
 #: A partial name shorter than this never matches: "a" or "jo" would only ever be ambiguous.
 PARTIAL_MIN_LEN = 3
+#: In Chinese, Japanese and Korean two letters are a whole surname.
+PARTIAL_MIN_LEN_DENSE = 2
 #: How many closest names a not-found result suggests.
 SUGGESTIONS = 5
 
@@ -124,10 +126,8 @@ def _shown(names: tuple[str, ...]) -> str:
 
 
 def fold(text: str) -> str:
-    """Case- and accent-insensitive form: NFKD without combining marks, casefolded, single-spaced."""
-    decomposed = unicodedata.normalize("NFKD", text)
-    stripped = "".join(c for c in decomposed if not unicodedata.combining(c))
-    return " ".join(stripped.casefold().split())
+    """Case- and accent-insensitive form (:func:`scout.kb.word_forms.fold`), single-spaced."""
+    return " ".join(word_forms.fold(text).split())
 
 
 def slug_fold(text: str) -> str:
@@ -324,7 +324,8 @@ def _resolve(graph: KnowledgeGraph, text: str, query: str) -> EntityResolution:
     tail = tuple(slug_fold(p) for p in path_key.split("/") if p)
     run = _words(cleaned)
     stop = graph._name_word_stoplist()
-    partial_ok = len(" ".join(run)) >= PARTIAL_MIN_LEN and not (len(run) == 1 and run[0] in stop)
+    least = PARTIAL_MIN_LEN_DENSE if word_forms.is_dense(cleaned) else PARTIAL_MIN_LEN
+    partial_ok = len(" ".join(run)) >= least and not (len(run) == 1 and run[0] in stop)
 
     steps: list[tuple[str, Callable[[], set[str]]]] = [
         ("name", lambda: index.by_name.get(key, set())),

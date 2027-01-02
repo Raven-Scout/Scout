@@ -585,6 +585,9 @@ REVIEWED: dict[str, str] = {
     "scout/agent_runtimes/hook_probe.py::fixture_vault::write_text": _TMP,  # only probe()'s TemporaryDirectory
     "scout/agent_runtimes/hook_probe.py::write_home::write_text": _TMP,  # only probe()'s TemporaryDirectory
     "scout/agent_runtimes/hook_probe.py::probe::open": _TMP,
+    # A backup is built and checked in a private 0700 folder of its own, then moved to its name.
+    "scout/backup.py::_write::open": _TMP,
+    "scout/backup.py::check.sink::open": _TMP,
     "scout/changes/actions.py::_merge_in::open": _TMP,
     "scout/changes/governance.py::_replayed::open": _TMP,
     "scout/kb/paths.py::_packaged_schema_path::write_bytes": _TMP,
@@ -614,6 +617,7 @@ REVIEWED: dict[str, str] = {
     # The capped append-only logs (run-events.jsonl, engine-errors.jsonl, #941): O_APPEND | O_NOFOLLOW |
     # O_NONBLOCK, and a fd that isn't a regular file with one link is closed, the name unlinked and made O_EXCL.
     "scout/jsonl_log.py::_open::os.open": "O_NOFOLLOW | O_NONBLOCK, link or non-file replaced, O_EXCL recreate",
+    "scout/jsonl_log.py::rotate_if_full::os.open": "O_NOFOLLOW | O_NONBLOCK, no O_CREAT: only locked and renamed",
     "scout/safe_write.py::open_read::os.open": "O_RDONLY | O_NONBLOCK (O_NOFOLLOW unless asked): a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,

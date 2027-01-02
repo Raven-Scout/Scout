@@ -18,10 +18,13 @@ checks; the lint checks ``private-link`` / ``private-mention`` (Task 8) reuse
   a ``people/`` folder). A note with such a slug matches by its path instead,
   from its last two segments up (``billing/billing``), as a note shared with
   this person does, or by its file name (``billing.md``) at the vault root
-  (#576). Aliases are always terms. A context note is named after its task's
-  tag (``action-items/context/SEAT.md``), often an everyday word, so its tag is
-  matched where it stands as one (``[#SEAT]``) or in a path or link, not in
-  every sentence that says "seat".
+  (#576). A file whose slug is under 4 characters matches the same way
+  (``people/sam``, never ``sam``), by the parts of its path whose folders have a
+  letter in them, so that ``journal/2026/12/23.md`` doesn't make the date
+  ``12/23`` a term. Aliases of 4 characters or more are always terms. A context
+  note is named after its task's tag (``action-items/context/SEAT.md``), often an
+  everyday word, so its tag is matched where it stands as one (``[#SEAT]``) or in
+  a path or link, not in every sentence that says "seat".
 - *wikilinks*: ``[[target]]``, ``[[target|display]]`` (``\\|`` inside a table
   too), ``[[target#heading]]``, ``![[target]]`` and ``[[path/to/target]]``
   whose target is the note's slug, file name, ``name:``, an alias, or its vault
@@ -401,9 +404,12 @@ def note_from_text(rel: str, text: str | None) -> PrivateNote:
                 named.append(n)
     if tag is not None:
         named.append(f"#{tag}")
-    if by_path:
+    short = len(slug) < MIN_TERM_CHARS
+    if by_path or short:
         parts = (rel[: len(rel) - len(name)] + slug).split("/")
-        named += ["/".join(parts[i:]) for i in range(len(parts) - 1)] if len(parts) > 1 else [name]
+        paths = ["/".join(parts[i:]) for i in range(len(parts) - 1)] if len(parts) > 1 else [name]
+        # The folders' part of a short slug's path needs a letter: ``12/23`` is a date more often than a note.
+        named += [p for p in paths if not short or any(c.isalpha() for c in p.rsplit("/", 1)[0])]
     terms = tuple(dict.fromkeys(n for n in named if len(n) >= MIN_TERM_CHARS))
     keys = {_norm(n) for n in names} | {_norm(name), _norm(_strip_md(name))}
     return PrivateNote(

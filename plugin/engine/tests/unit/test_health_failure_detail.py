@@ -244,6 +244,9 @@ def test_to_dict_emits_the_new_keys(tmp_path):
         ),
         ("auth_race", "Claude Code couldn\u2019t verify your sign-in with Anthropic yet."),
         ("auth_race", "Claude Code couldn't confirm it: its sign-in token was still being refreshed"),
+        ("no_access", "Your account does not have access to Claude Code"),
+        ("no_access", "Your organization has disabled Claude subscription access"),
+        ("no_access", "Your account is on hold and can\u2019t use Claude Code"),
         ("org_settings", "Claude Code is still loading your organization's settings"),
         (
             "org_settings",
@@ -373,6 +376,18 @@ def test_an_org_settings_finding_names_the_cause_and_never_the_organization(tmp_
     assert finding.detail == "Claude Code is still loading your organization's settings"
     assert "Acme" not in finding.to_dict().__repr__()
     assert "organization's managed settings" in finding.fix and "nothing was spent" in finding.fix
+    assert "bootstrap doctor" not in finding.fix
+
+
+def test_an_account_without_access_is_told_so_not_sent_to_the_doctor(tmp_path):
+    v = _vault(tmp_path)
+    _log(v, "Your account does not have access to Claude Code. Please run /login.\n")
+    _ledger(v, [_row(NOW - timedelta(hours=1), klass="no_access")])
+
+    finding = _only(health.evaluate(v, now=NOW))
+
+    assert finding.id == "runs.failing" and finding.detail == "Your account does not have access to Claude Code"
+    assert "paid Claude plan" in finding.fix and "claude auth login" in finding.fix
     assert "bootstrap doctor" not in finding.fix
 
 

@@ -188,6 +188,18 @@ def test_a_link_by_a_title_yaml_respelled_is_not_passed_on(unaccepted_vault: Pat
         assert traces(run.output) == [], command
 
 
+@pytest.mark.parametrize(
+    ("title", "link"),
+    [("Отчёт о вомбатах", "отчет о вомбатах"), ("Žlutý vombat", "ZLUTY VOMBAT"), ("顧客 会議", "顧客-会議")],
+)
+def test_a_title_in_any_script_is_known_however_a_link_writes_it(unaccepted_vault: Path, title: str, link: str) -> None:
+    text = f"---\n{yaml.safe_dump({'title': title}, allow_unicode=True)}---\n\nNo heading here.\n"
+    (unaccepted_vault / NOTE).write_text(text, encoding="utf-8")
+    keys = unaccepted_keys(unaccepted_vault, "autonomous")
+    assert names_one(link, keys) and names_one(f"{link}#Part|other", keys)
+    assert not names_one("Другая заметка", keys)
+
+
 # Ends that keep a header from loading: it holds itself, has a list as a key, a merge key, broken YAML, no close.
 UNREADABLE = {
     "itself": "self: &r [*r]\n---\n",
@@ -1035,6 +1047,7 @@ REVIEWED = {
     "kb/read.py::read_file": "only words the refusal (missing or denied); the label is checked after it",
     "kb/read.py::cmd_backlinks": "only words the refusal of a path in .git",
     "kb/edit.py::_plan": "who may edit at all; read_file then refuses a note the reader can't see",
+    "kb/rename.py::_open": "who may rename or merge at all; _read_vault then asks visible_to for each file",
     "kb/structure.py::cmd_structure": "who gets the report; its rows are project folders, never an agent's note",
     "kb/outbound.py::_refuse_agents": "who may run the outbound checks; they never name the note they matched",
     "kb/export_jsonl.py::build_property_graph": "a narrowed reader gets no edge with an unknown end",
@@ -1042,6 +1055,7 @@ REVIEWED = {
     "kb/delta.py::iter_delta": "which --since forms are taken, not what is listed",
     "kb/delta.py::_labelled": "a commit whose changes are unknown, and inbox subjects, which name no note",
     "kb/delta.py::_SubjectCheck.__init__": "subjects: every commit that brings a research note says the same words",
+    "kb/undone.py::undone": "who gets the list; visible_to is then asked with each note's strictest label",
     "cli.py::kb_classify.body": "only words the answer for a missing file or one in .git; visible_to is asked first",
     "cli.py::kb_label.body": "who may ask a hook's question; its answer says a note is unaccepted, never its text",
     "cli.py::kb_shares.body": "who gets the list; list_shares leaves out what the reader can't see",

@@ -241,3 +241,81 @@ def test_classify_reports_an_unreadable_date_as_no_date(tmp_path):
     f = kb / "x.md"
     f.write_text("**Last updated:** after the review\n")
     assert classify(f, _at(PRAGUE, 2026, 8, 12), tmp_path, tz=PRAGUE)[0] == "NO_DATE"
+
+
+# -- a vault with years of notes ----------------------------------------------
+
+
+def _entry(rel: str, *, budget: int = 168, age: int = 1000, visibility: str = "normal") -> dict:
+    return {
+        "rel": rel,
+        "age_hours": age,
+        "budget_hours": budget,
+        "datestr": "2026-01-01",
+        "source": "property",
+        "visibility": visibility,
+    }
+
+
+def test_a_list_that_fits_is_written_whole_and_in_the_order_it_came():
+    stale = [_entry("knowledge-base/b.md", budget=336), _entry("knowledge-base/a.md", budget=72)]
+    out = render_output(stale, [], [], session_type="dreaming", now_et="now")
+    assert out.index("knowledge-base/b.md") < out.index("knowledge-base/a.md")
+    assert " more: " not in out
+
+
+def test_long_lists_keep_what_matters_most_and_count_the_rest_per_folder():
+    old = [_entry(f"knowledge-base/topics/area/{i:04}.md", age=5000 + i) for i in range(400)]
+    front = _entry("knowledge-base/projects/zeta/zeta.md", age=200)
+    red = _entry("knowledge-base/topics/zone/red.md", budget=72, age=100)
+    undated = [_entry(f"knowledge-base/topics/loose/{i:04}.md") for i in range(130)]
+    fresh = [_entry(f"meetings/m{i:03}/m{i:03}.md", age=1) for i in range(70)]
+    out = render_output([*old, red, front], undated, fresh, session_type="dreaming", now_et="now")
+
+    stale_part, rest = out.split("## NO DATE")
+    undated_part, fresh_part = rest.split("## FRESH")
+    rows = [ln for ln in stale_part.splitlines() if ln.startswith("- ")]
+    assert len(rows) == kpf.MAX_STALE + 1
+    assert "projects/zeta/zeta.md" in rows[0]  # a front page first
+    assert "zone/red.md" in rows[1]  # then the shortest budget
+    assert "area/0399.md" in rows[2]  # then the longest past it
+    assert rows[-1].startswith("- … and 252 more: knowledge-base/topics/area/ (252).")
+    assert "scripts/scoutctl kb files --glob" in rows[-1]
+    assert "- … and 30 more: knowledge-base/topics/loose/ (30)." in undated_part
+    assert "- … and 20 more: meetings/" in fresh_part and "10 more folders" in fresh_part
+    assert "Stale: 402 | No date: 130 | Fresh: 70" in out
+    assert len(out.encode()) < 40_000
+
+
+def test_the_line_about_left_out_files_never_names_a_private_files_own_folder():
+    shown = [_entry(f"knowledge-base/a/{i:04}.md", age=9000) for i in range(kpf.MAX_STALE)]
+    hidden = [
+        _entry("knowledge-base/projects/secret-plan/notes.md", age=200, visibility="private"),
+        _entry("meetings/secret-talk/notes.md", age=200, visibility="private"),
+    ]
+    out = render_output([*shown, *hidden], [], [], session_type="dreaming", now_et="now")
+    assert "and 2 more: knowledge-base/projects/ (1), meetings/ (1)." in out
+    assert "secret" not in out
+
+
+def test_run_counts_dated_source_notes_and_does_not_list_them(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCOUT_DATA_DIR", str(tmp_path))
+    kb = tmp_path / "knowledge-base"
+    month = kb / "sources" / "2026-01"
+    month.mkdir(parents=True)
+    note = "---\nlast_updated: 2026-01-05\n---\n\n# Note\n"
+    (month / "2026-01-05-planning.md").write_text(note, encoding="utf-8")
+    (month / "2026-01-06-undated.md").write_text("# Note\n", encoding="utf-8")
+    (kb / "sources" / "sources.md").write_text(note, encoding="utf-8")
+    now = datetime(2026, 7, 1, 12, 0, tzinfo=NEW_YORK)
+    event = kpf.run("dreaming", now=now)
+    assert event is not None
+    out = (tmp_path / ".scout-cache" / "kb-filter.md").read_text(encoding="utf-8")
+    assert "knowledge-base/sources/sources.md" in out
+    assert "2026-01-05-planning" not in out and "2026-01-06-undated" not in out
+    assert "Stale: 1 | No date: 0 | Fresh: 0" in out
+    assert "Scanned: 3 files" in out
+    assert "Not ranked: 2 dated source notes under knowledge-base/sources/" in out
+    assert (event.payload["stale"], event.payload["source_notes"], event.payload["scanned"]) == (1, 2, 3)
+    # The hosted copy of the list is searched, not read whole, so it still gets every file.
+    assert len(kpf.score(now=now).stale) == 2

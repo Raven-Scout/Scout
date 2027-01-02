@@ -1,0 +1,1 @@
+- **A guide to running Scout on Windows through WSL 2** (`docs/windows-wsl.md` in the repository). Nobody has used it day to day yet, and it says so.

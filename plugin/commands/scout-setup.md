@@ -24,7 +24,7 @@ EOF
 Then tell the user, by the last line of output:
 
 - `APP_MANAGED`: "Scout.app manages this install. Open Scout.app to set Scout up or change your setup."
-- `VAULT_EXISTS`: "Your Scout folder is already set up at `~/Scout/`. To update, run `/scout-update`. To start over, see the manual reset below." Show the [Manual Reset](#manual-reset) snippet only if they ask for it.
+- `VAULT_EXISTS`: "Your Scout folder is already set up at `~/Scout/`. To update, run `/scout-update`. To stop it for a while, run `scoutctl pause` in a terminal. To remove it or start over, see below." Show the [Uninstall](#uninstall) section only if they ask for it.
 - `FRESH` or `INSTALL_INCOMPLETE`:
   - on macOS: "Download Scout.app from https://raven-scout.github.io/Scout/ and open it: it does the whole setup. Or, in a terminal, run `scoutctl setup`, or the one-line installer below if `scoutctl` isn't found."
   - on Linux: "In a terminal, run the one-line installer below. It is safe to run again, and it picks up an interrupted install."
@@ -32,11 +32,19 @@ Then tell the user, by the last line of output:
   ```
   curl -fsSL https://raw.githubusercontent.com/Raven-Scout/Scout/main/install.sh | bash
   ```
-- `ORPHAN_JOBS`: "Found Scout's scheduled jobs but no Scout folder, a half-reset state. Run this to clean up, then set Scout up again:" and show the [Manual Reset](#manual-reset) snippet.
+- `ORPHAN_JOBS`: "Found Scout's scheduled jobs but no Scout folder, a half-reset state. Run this to clean up, then set Scout up again:" and show the [Uninstall](#uninstall) section.
 
-## Manual Reset
+## Uninstall
 
-This wipes Scout entirely. Show it; never run it for the user.
+Show this; never run it for the user. It lists what it will remove, asks first, and keeps the Scout folder with every note:
+
+```bash
+scoutctl uninstall
+```
+
+To start over with an empty Scout, the user then moves or renames their old Scout folder themselves and sets Scout up again.
+
+If `scoutctl` isn't found, this stops the scheduled jobs and touches nothing else:
 
 ```bash
 # macOS
@@ -47,7 +55,4 @@ done
 
 # Linux
 crontab -l | sed '/# >>> scout-managed >>>/,/# <<< scout-managed <<</d' | crontab -
-
-# Both: this deletes your Scout folder, with every note and its history
-rm -rf ~/Scout
 ```

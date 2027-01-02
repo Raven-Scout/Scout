@@ -1,0 +1,21 @@
+{
+  "issues": [
+    {
+      "identifier": "OPS-298",
+      "title": "Cache gateway responses",
+      "state": {
+        "name": "Backlog",
+        "type": "backlog"
+      },
+      "updatedAt": "{{d-1}}T16:00:00Z",
+      "creator": {
+        "name": "Alex Example"
+      },
+      "assignee": {
+        "name": "Sam Example"
+      },
+      "dueDate": null,
+      "url": "https://linear.app/example-org/issue/OPS-298"
+    }
+  ]
+}

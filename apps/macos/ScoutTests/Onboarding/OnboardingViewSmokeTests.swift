@@ -11,7 +11,7 @@ import Testing
 @MainActor
 @Suite("OnboardingView — smoke", .serialized)
 struct OnboardingViewSmokeTests {
-    enum Scenario: String, CaseIterable { case protectedFolder, prerequisites, failedVault, identity, connectors, signedOutConnectors, ready }
+    enum Scenario: String, CaseIterable { case protectedFolder, prerequisites, firstLook, failedVault, identity, connectors, signedOutConnectors, ready }
 
     func model(_ scenario: Scenario) -> OnboardingViewModel {
         let layout = EngineLayout(home: URL(fileURLWithPath: "/Users/alex"))
@@ -34,6 +34,8 @@ struct OnboardingViewSmokeTests {
         case .prerequisites:
             m.step = .prerequisites
             m.prerequisites = Prerequisites(claude: .missing, auth: .unknown, git: .missing, uv: .missing)
+        case .firstLook:
+            m.step = .firstLook
         case .failedVault:
             m.step = .vault
             m.progress[.bootstrapVault] = InstallProgress(step: .bootstrapVault, status: .failed("refused"), log: "install needs --user-name")

@@ -341,6 +341,7 @@ struct KBChangesPageTests {
         #expect(nodes.shows(CommitFamily.dreaming.displayName))
         #expect(nodes.shows("Map"))
         #expect(nodes.shows("Note health"))
+        #expect(nodes.shows("Undo: Tidied the demo notes"))
         // The save's own prefix is not on screen.
         #expect(!nodes.shows("dreaming [21:04]"))
     }

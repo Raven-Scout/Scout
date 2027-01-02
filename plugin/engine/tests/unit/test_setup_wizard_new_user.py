@@ -278,7 +278,7 @@ def test_signed_in_is_unknown_when_claude_did_not_say(monkeypatch, known, logged
 )
 def test_cron_counts_as_stopped_only_when_linux_says_so(monkeypatch, platform, running, stopped):
     monkeypatch.setattr(sw.sys, "platform", platform)
-    monkeypatch.setattr("scout.scripts.install_cron.cron_service_running", lambda: running)
+    monkeypatch.setattr("scout.linux_host.cron_running", lambda: running)
     assert sw.default_deps("/opt/claude").cron_stopped() is stopped
 
 

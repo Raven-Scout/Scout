@@ -239,7 +239,7 @@ def render_text(doc: dict[str, Any]) -> list[str]:
     s = doc["summary"]
     lines = [
         SUMMARY_HEADING,
-        f"  since {doc['since']}: {s['sessions']} sessions, {s['reads']} reads, "
+        f"  since {doc['since'].partition('T')[0]}: {s['sessions']} sessions, {s['reads']} reads, "
         f"{s['misses']} misses, {s['important_unread']} important pages unread",
         "",
         MISSES_HEADING,

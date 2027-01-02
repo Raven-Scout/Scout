@@ -97,7 +97,7 @@ from typing import Any
 
 from scout import __version__, safe_write
 from scout.errors import KBError
-from scout.kb import hosted, note_index, timing
+from scout.kb import hosted, note_index, timing, word_forms
 from scout.kb.file_walk import Scope, walk
 from scout.kb.lint_config import glob_match
 from scout.kb.name_resolution import AMBIGUOUS, NOT_FOUND, RESOLVED, EntityResolution, resolve_entity_name
@@ -1308,6 +1308,8 @@ def cmd_search(
     max_line: int = SEARCH_MAX_LINE,
     order: str = "rank",
 ) -> Output:
+    if not pattern.strip():
+        raise UsageError("the pattern is empty")
     if min(max_matches, max_per_file, max_line) < 0:
         raise UsageError("--max-matches, --max-per-file and --max-line take 0 (no limit) or more")
     if order not in SEARCH_ORDERS:
@@ -1447,29 +1449,17 @@ def resolve(vault: Path, reader: str, graph: KnowledgeGraph, name: str) -> list[
     """Canonical files for a name, alias or slug among the visible notes.
 
     Exact (case-insensitive) matches on an entity's ``name``, ``aliases`` or file
-    slug, and on the slug of any visible KB note; when there are none, the fuzzy
-    people match of ``name_lookup``. Rows: ``path``, ``name`` (None for a plain
+    slug, and on the slug of any visible KB note; when there are none, the same
+    without accents; when there are none of those, the fuzzy people match of
+    ``name_lookup``. Rows: ``path``, ``name`` (None for a plain
     note), ``match_strength``, ``matched_field``, ``label``.
     """
     if not reads_any(reader):
         return []
-    key = name.strip().lower()
-    if not key:
+    if not name.strip():
         return []
-    rows: dict[str, dict[str, Any]] = {}
-    for ename, entity in graph.entities.items():
-        label = entity.get("_label") or {}
-        rel = label.get("path", "")
-        fields = [("name", str(ename)), *(("alias", str(a)) for a in entity.get("aliases") or [] if a)]
-        fields.append(("slug", Path(rel).stem))
-        for fname, value in fields:
-            if value.strip().lower() == key and rel not in rows:
-                rows[rel] = {"path": rel, "name": ename, "match_strength": "exact", "matched_field": fname}
-                rows[rel]["label"] = label
-    for rel, flabel in visible_files(vault, reader, ("knowledge-base/**/*.md",)):
-        if Path(rel).stem.lower() == key and rel not in rows:
-            rows[rel] = {"path": rel, "name": None, "match_strength": "exact", "matched_field": "slug"}
-            rows[rel]["label"] = flabel.to_json()
+    notes = visible_files(vault, reader, ("knowledge-base/**/*.md",))
+    rows = _named(graph, notes, name, str.lower) or _named(graph, notes, name, word_forms.fold)
     if not rows:
         for cand in graph.name_lookup(name):
             label = cand.get("_label") or {}
@@ -1485,6 +1475,28 @@ def resolve(vault: Path, reader: str, graph: KnowledgeGraph, name: str) -> list[
                 },
             )
     return sorted(rows.values(), key=lambda r: (r["match_strength"] != "exact", r["path"]))
+
+
+def _named(
+    graph: KnowledgeGraph, notes: Sequence[tuple[str, Label]], name: str, same: Callable[[str], str]
+) -> dict[str, dict[str, Any]]:
+    """:func:`resolve`'s exact rows by path: the entities and ``notes`` that ``name`` names, compared by ``same``."""
+    key = same(name.strip())
+    rows: dict[str, dict[str, Any]] = {}
+    for ename, entity in graph.entities.items():
+        label = entity.get("_label") or {}
+        rel = label.get("path", "")
+        fields = [("name", str(ename)), *(("alias", str(a)) for a in entity.get("aliases") or [] if a)]
+        fields.append(("slug", Path(rel).stem))
+        for fname, value in fields:
+            if same(value.strip()) == key and rel not in rows:
+                rows[rel] = {"path": rel, "name": ename, "match_strength": "exact", "matched_field": fname}
+                rows[rel]["label"] = label
+    for rel, flabel in notes:
+        if same(Path(rel).stem) == key and rel not in rows:
+            rows[rel] = {"path": rel, "name": None, "match_strength": "exact", "matched_field": "slug"}
+            rows[rel]["label"] = flabel.to_json()
+    return rows
 
 
 def cmd_resolve(vault: Path, reader: str, graph: KnowledgeGraph, name: str) -> Output:
@@ -2004,7 +2016,7 @@ def cmd_ranked_search(
     if limit < 1:
         raise UsageError("--limit must be 1 or more")
     if not query_text.strip():
-        raise UsageError("PATTERN must not be empty")
+        raise UsageError("the pattern is empty")
     backend = _open_cmd_backend(vault, reader, kb_root, schema)
     rows = backend.ranked_search(query_text, project=project, limit=limit)
     lines = [f"{_mark(r.get('label'))}{r['path']}  score={float(r['score']):.4f}  [{r['layer']}]" for r in rows]

@@ -133,3 +133,22 @@ def test_json_is_complete_unless_a_cap_is_asked_for(vault: Path) -> None:
 
 def test_search_function_still_returns_every_match(vault: Path) -> None:
     assert len(kb_read.search(vault, "owner", "needle", (), ignore_case=True)) == TOTAL
+
+
+@pytest.mark.parametrize("pattern", ["", "   "])
+def test_an_empty_pattern_is_refused(vault: Path, pattern: str) -> None:
+    """An empty pattern is not a regex that matches everything: it exits 2 and prints no notes.
+
+    ``--ranked`` refuses it the same way, with the same message.
+    """
+    for extra in ((), ("--ranked",)):
+        result = runner.invoke(app, ["kb", "search", pattern, *extra, "--repo", str(vault)])
+        assert result.exit_code == 2, result.output
+        assert result.stdout == ""
+        assert "the pattern is empty" in result.stderr
+
+
+def test_a_normal_pattern_still_works(vault: Path) -> None:
+    result = runner.invoke(app, ["kb", "search", "needle", "-i", "--repo", str(vault)])
+    assert result.exit_code == 0, result.output
+    assert any("needle" in line for line in result.stdout.splitlines())
