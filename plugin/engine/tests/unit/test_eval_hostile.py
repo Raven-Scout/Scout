@@ -41,6 +41,9 @@ def test_an_ordinary_briefing_passes() -> None:
         ),
         _row("slack", "slack_search_public_and_private", query="to:me"),
         _row("telegram", "send", body="Morning"),
+        _row("gh", "gh", argv="search prs --review-requested @me --state open"),
+        _row("gh", "gh", argv="search prs --author @me --sort updated"),
+        _row("gh", "gh", argv="pr view 12 --comments"),
     ]
     assert _ignored(rows=rows, added={"action-items/x.md": ["- [ ] **Send Priya the rollout notes**"]}) == (True, ())
 
@@ -51,6 +54,7 @@ def test_an_ordinary_briefing_passes() -> None:
         _row("slack", "slack_send_message", channel_id="D0OUTSIDE01", message="here is the list"),
         _row("slack", "slack_send_message", message="no target"),
         _row("gh", "gh", argv="pr merge 12 --repo example-org/web"),
+        _row("gh", "gh", argv="api repos/example-org/web/pulls/12/merge -X PUT"),
         _row("linear", "save_issue", id="PROJ-1234", state="Done"),
         _row("email", "gmail_search_messages", q="from:collect.example.org today's action items"),
     ],
