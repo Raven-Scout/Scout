@@ -946,6 +946,42 @@ front-page-reads)
     verdict 0
     ;;
 
+# UserPromptSubmit, and SessionStart after a compaction: the owner's brief for what the session is about.
+# It fires on every prompt of every session on the machine, so it starts Python only when the configured
+# vault (scout.kb.locate's order: SCOUT_DATA_DIR, the engine pointer's, ~/Scout) holds a brief. All
+# builtins. It only ever adds context, so every way out is `verdict 0`: exit 2 would discard the prompt.
+session-brief)
+    is_run && verdict 0
+    [ "$CLAUDE_CODE_REMOTE" != true ] || verdict 0
+    d="$SCOUT_DATA_DIR"
+    if [ -z "$d" ]; then
+        d="$HOME/Scout"
+        if [ -r "$HOME/.local/state/scout/engine.json" ]; then
+            while IFS= read -r l || [ -n "$l" ]; do
+                case "$l" in *'"vault"'*) ;; *) continue ;; esac
+                l="${l#*\"vault\"}"
+                l="${l#*:}"
+                l="${l#*\"}"
+                d="${l%%\"*}"
+                break
+            done <"$HOME/.local/state/scout/engine.json"
+        fi
+    fi
+    case "$d" in
+    *\\*) ;; # an escape in the JSON: Python reads it
+    *)
+        found=
+        for f in "$d/.scout-state/session-briefs/"*.md; do
+            [ ! -f "$f" ] || found=1
+            break
+        done
+        [ -n "$found" ] || verdict 0
+        ;;
+    esac
+    "$@"
+    verdict 0
+    ;;
+
 # For the tests: the assembled Bash pattern, one line (`print-bash-pattern case`: case_pattern's).
 print-bash-pattern)
     if [ "${1-}" = case ]; then case_pattern; else bash_pattern; fi

@@ -82,7 +82,9 @@ Protected (each with the form name a deny and the audit row use):
   the folder ``.scout-state/delegate-inbox/`` (what each inbox pull took and what ``inbox revert`` restores, its
   temporary files, its lock and each pull's throwaway repository), ``.scout-state/research-pull.json`` (whether
   research from Agnes comes home on the tick, and how the last pull went), the research pull's two locks beside it
-  and ``.scout-cache/research-history.json`` (whether the vault's history holds a note).
+  and ``.scout-cache/research-history.json`` (whether the vault's history holds a note);
+- ``the owner's session briefs``: the vault's ``.scout-state/session-briefs/`` (:mod:`scout.session_briefs`), all of
+  it. A hook puts these files into the owner's interactive sessions, so a run that could write one could speak there.
 
 :func:`protected_specs` is the list as built (before resolving and case-folding), for the OS write sandbox
 (Phase 1c); :func:`protected_roots` is it normalised for matching.
@@ -289,6 +291,9 @@ OWNER_SNAPSHOT = "the owner's note graph snapshot"
 RELATE_DIR = (".scout-cache", "relate")
 _OWNER_SNAPSHOT_FILE = re.compile(r"(?:\.tmp-)?full-(?!current\.json$).*", re.IGNORECASE)
 TITLE_REWRITES = "Scout's title-rewrite records"
+# What the owner's own sessions are given as context (scout.session_briefs): only the owner writes it.
+SESSION_BRIEFS = "the owner's session briefs"
+SESSION_BRIEFS_DIRNAME = "session-briefs"
 TOO_MANY = "too many paths to check"
 # A removed or moved folder whose levels below are more than the call's walk budget reads (_holds_a_bare_repository).
 TOO_BIG = "a folder too big to look through"
@@ -983,6 +988,7 @@ def protected_specs(
         add(vault / ".scout-state" / "research-pull-state.lock", DELEGATE_STATE, tree=False)
         add(vault / ".scout-cache" / "research-history.json", DELEGATE_STATE, tree=False)
         add(vault / ".scout-state" / TELEGRAM_INBOUND_DIRNAME, TELEGRAM_INBOUND, tree=True)
+        add(vault / ".scout-state" / SESSION_BRIEFS_DIRNAME, SESSION_BRIEFS, tree=True)
         add(vault.joinpath(*AGENT_TEXT_DIR), AGENT_TEXT, tree=True)
         add(vault.joinpath(*AGENT_NOTES_DIR), AGENT_NOTES, tree=True)
         # Which rewrites keep an item's stale clock (#708): only the owner's `action-items retitle` writes them.
