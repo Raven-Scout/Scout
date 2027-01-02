@@ -941,3 +941,196 @@ def test_random_vaults(vault: Path, seed: int) -> None:
                 assert index.one(target) is not None, (rel, target)
     git(vault, "-c", "commit.gpgsign=false", "revert", "--no-edit", str(out.removal.commit))
     assert files(vault) == before
+
+
+# ----- what would bring the name back ------------------------------------------------------------
+
+
+def _undone(vault: Path, rel: str, now: str, reason: str) -> None:
+    from scout.kb import undo as ku
+
+    sha = put(vault, {rel: now}, "work: x")
+    assert ku.undo(vault, [sha], env={}, reason=reason, commit=commit).commit
+
+
+def _told(vault: Path) -> list[tuple[str, str | None, str | None]]:
+    from scout.kb import undone
+
+    return [(r.path, r.reason, r.diff) for r in undone.undone(vault, "autonomous")]
+
+
+def test_runs_are_no_longer_told_what_an_undone_change_said_about_them(vault: Path) -> None:
+    note, other = f"{KB}topics/one.md", f"{KB}topics/two.md"
+    put(vault, {note: "# One\n\nA.\n", other: "# Two\n\nB.\n"})
+    _undone(vault, note, "# One\n\nA.\n\nSam Rivera is ill.\n", "not ours to keep")
+    _undone(vault, other, "# Two\n\nB.\n\nMore.\n", "not true")
+    _undone(vault, f"{KB}topics/three.md", "# Three\n\nSam Rivera again.\n", "no such topic")
+    assert len(_told(vault)) == 3
+    out = remove(vault)
+    assert out.removal is not None and any(n.startswith("2 changes you undid") for n in out.removal.notices)
+    assert git(vault, "status", "--porcelain") == ""
+    told = _told(vault)
+    assert (note, None, None) in told and len(told) == 2  # the added note is gone, and its path may name them
+    assert [reason for path, reason, _diff in told if path == other] == ["not true"]
+    assert "Sam" not in "".join(p.read_text() for p in (vault / ".scout-state/hidden-undos").iterdir())
+
+
+def test_an_undone_change_alone_can_be_hidden(vault: Path) -> None:
+    note = f"{KB}topics/one.md"
+    put(vault, {note: "# One\n\nA.\n"})
+    _undone(vault, note, "# One\n\nA.\n\nPat Doe is ill.\n", "Pat Doe asked")
+    found = report(vault, "Pat Doe")
+    assert found.removal is not None and found.removal.any and not found.removal.files
+    remove(vault, "Pat Doe")
+    assert _told(vault) == [(note, None, None)]
+    assert "Pat" not in git(vault, "log", "-1", "--format=%B")
+
+
+def test_the_list_of_hidden_changes_when_the_vault_ignores_it_or_it_cant_be_read(vault: Path) -> None:
+    from scout.kb import undone
+
+    note = f"{KB}topics/one.md"
+    put(vault, {note: "# One\n\nA.\n", ".gitignore": ".scout-logs/\n.scout-cache/\n.scout-state/hidden-undos/\n"})
+    _undone(vault, note, "# One\n\nA.\n\nSam Rivera is ill.\n", "x")
+    remove(vault)
+    assert _told(vault) == [(note, None, None)]
+    (listed,) = (vault / undone.HIDDEN).iterdir()
+    listed.write_text("{}")
+    with pytest.raises(undone.Unreadable, match="git checkout"):
+        _told(vault)
+    remove(vault)  # written again as it should be, and no other removal reads it
+    assert _told(vault) == [(note, None, None)]
+
+
+def test_one_removal_can_be_taken_back_after_another(vault: Path, tmp_path: Path) -> None:
+    from scout.kb import import_notes as im
+
+    folder = tmp_path / "Notes"
+    folder.mkdir()
+    for name in ("Pat Doe", "Kim Frost"):
+        (folder / f"{name}.md").write_text(f"# {name}\n")
+    im.apply(im.plan_import(vault, folder), env={}, commit=commit)
+    put(vault, {f"{KB}topics/one.md": "# One\n", f"{KB}topics/two.md": "# Two\n"})
+    _undone(vault, f"{KB}topics/one.md", "# One\n\nMore.\n", "Pat Doe asked")
+    _undone(vault, f"{KB}topics/two.md", "# Two\n\nMore.\n", "Kim Frost asked")
+    remove(vault, "Pat Doe")
+    first = git(vault, "rev-parse", "HEAD").strip()
+    remove(vault, "Kim Frost")
+    assert not im.plan_import(vault, folder).writes
+    git(vault, "-c", "commit.gpgsign=false", "revert", "--no-edit", first)
+    assert (vault / f"{KB}personal/imported/notes/Pat Doe.md").is_file()
+    assert {reason for _path, reason, _diff in _told(vault)} == {"Pat Doe asked", None}
+    plan = im.plan_import(vault, folder)
+    assert not plan.writes and plan.left_out[im._FORGOTTEN] == ["Kim Frost.md"]
+
+
+def _delta(vault: Path) -> str:
+    from scout.kb.delta import cmd_delta
+
+    return "\n".join(cmd_delta(vault, "autonomous", "3d", True).lines)
+
+
+def test_runs_dont_see_the_removed_lines_as_a_recent_change(vault: Path) -> None:
+    from scout.kb import undone
+
+    ill, other, moved = f"{KB}topics/ill.md", f"{KB}topics/other.md", f"{KB}topics/Trip with Sam Rivera.md"
+    put(vault, {ill: "# Ill\n\nSam Rivera is in hospital.\n", moved: "# Trip\n\nTo the lake.\n"}, "work: x")
+    put(vault, {ill: "# Ill\n\nSam Rivera is home.\n", other: "# Other\n\nPlain words.\n"}, "work: y")
+    assert "in hospital" in _delta(vault)
+    out = remove(vault)
+    assert out.removal is not None and any("kb delta --diff" in n for n in out.removal.notices)
+    shown = _delta(vault)
+    assert "in hospital" not in shown and "is home" not in shown and "+Plain words." in shown
+    assert f"({ill}: changes left out" in shown
+    put(vault, {ill: text(vault, ill) + "\nLater words.\n"}, "work: z")
+    assert "+Later words." in _delta(vault)
+    assert not report(vault, "Sam Rivera").removal.any  # type: ignore[union-attr]
+    (listed,) = (vault / undone.HIDDEN).iterdir()
+    listed.write_text("{}")
+    assert "Plain words" not in _delta(vault) and "can't be read" in _delta(vault)
+
+
+def test_a_name_a_run_took_out_already_can_still_be_kept_from_runs(vault: Path) -> None:
+    note = f"{KB}topics/ill.md"
+    put(vault, {note: "# Ill\n\nPat Doe is in hospital.\n"}, "work: x")
+    put(vault, {note: "# Ill\n"}, "work: y")
+    remove(vault, "Pat Doe")
+    assert "hospital" not in _delta(vault)
+    with pytest.raises(Refused):
+        remove(vault, "Pat Doe")
+
+
+def test_two_people_in_one_undone_change_are_hidden_apart(vault: Path) -> None:
+    note = f"{KB}topics/one.md"
+    put(vault, {note: "# One\n"})
+    _undone(vault, note, "# One\n\nMore.\n", "Pat Doe and Kim Frost asked")
+    remove(vault, "Pat Doe")
+    first = git(vault, "rev-parse", "HEAD").strip()
+    remove(vault, "Kim Frost")
+    git(vault, "-c", "commit.gpgsign=false", "revert", "--no-edit", first)
+    assert _told(vault) == [(note, None, None)]
+
+
+def test_a_hidden_reason_is_not_taken_over_by_a_later_undo(vault: Path) -> None:
+    from scout.kb import undo as u
+
+    note = f"{KB}topics/one.md"
+    put(vault, {note: "# One\n\nA.\n"})
+    _undone(vault, note, "# One\n\nA.\n\nMore.\n", "Pat Doe asked me")
+    of = git(vault, "rev-parse", "HEAD").strip()
+    back = u.Trailers(u.PUT_BACK, (of,), None)
+    assert u._first_reason(vault, [back]) == "Pat Doe asked me"
+    remove(vault, "Pat Doe")
+    assert u._first_reason(vault, [back]) is None
+
+
+def test_a_vault_that_ignores_dot_files_can_forget_an_imported_person(vault: Path, tmp_path: Path) -> None:
+    from scout.kb import import_notes as im
+
+    folder = tmp_path / "Notes"
+    folder.mkdir()
+    (folder / "Pat Doe.md").write_text("# Pat Doe\n")
+    im.apply(im.plan_import(vault, folder), env={}, commit=commit)
+    put(vault, {".gitignore": ".*\n!.gitignore\n"})
+    out = remove(vault, "Pat Doe")
+    assert out.removal is not None and any(".gitignore covers" in n for n in out.removal.notices)
+    assert not im.plan_import(vault, folder).writes
+
+
+def test_an_import_does_not_bring_them_back(vault: Path, tmp_path: Path) -> None:
+    from scout.kb import import_notes as im
+
+    folder, into = tmp_path / "Notes", f"{KB}personal/imported/notes/"
+    folder.mkdir()
+    for name, said in {
+        "Pat Doe": "# Pat Doe\n",
+        "Lunch with Pat Doe": "# Lunch\n\nPat Doe paid.\n",
+        "Garden": "# Garden\n\nWith Pat Doe. ![[Pat Doe.png]]\n",
+    }.items():
+        (folder / f"{name}.md").write_text(said)
+    (folder / "Pat Doe.png").write_bytes(b"\x89PNG\0")
+    im.apply(im.plan_import(vault, folder), env={}, commit=commit)
+    out = remove(vault, "Pat Doe")
+    assert out.removal is not None and any("The folder you imported" in n for n in out.removal.notices)
+    plan = im.plan_import(vault, folder)
+    assert not plan.writes and plan.edited == [f"{into}Garden.md"]
+    assert sorted(plan.left_out[im._FORGOTTEN]) == ["Lunch with Pat Doe.md", "Pat Doe.md", "Pat Doe.png"]
+    assert any("--include" in line for line in im.lines(plan)) and not plan.left_attachments
+    assert "Pat" not in "".join(p.read_text() for p in (vault / im.FORGOTTEN).iterdir())
+    assert [w.source for w in im.plan_import(vault, folder, include=["Pat Doe.md"]).new] == ["Pat Doe.md"]
+    assert [w.source for w in im.plan_import(vault, folder, include=["Pat Doe.*"]).attachments] == ["Pat Doe.png"]
+
+
+def test_a_name_written_without_a_space_is_the_first_one_offered(vault: Path) -> None:
+    put(vault, {f"{KB}people/tanaka.md": "---\nname: 田中 太郎\ntype: person\n---\n\n# 田中 太郎\n"})
+    put(vault, {f"{KB}topics/one.md": "田中太郎さんと会議。\n"})
+    found = report(vault, "田中 太郎")
+    assert found.person.possible[0] == "田中太郎"
+    remove(vault, "田中 太郎", "田中太郎")
+    assert text(vault, f"{KB}topics/one.md") == f"{GONE}さんと会議。\n"
+
+
+def test_the_ending_an_import_gives_a_file_is_not_a_second_surname() -> None:
+    who = finder("Sam Rivera")
+    assert who.sure("Sam Rivera-ab12cd34.md") and who.sure("Sam Rivera-12345678.png")
+    assert not who.sure("Sam Rivera-Badeface.md") and not who.sure("Sam Rivera-Lopez.md")

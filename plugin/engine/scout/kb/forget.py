@@ -12,6 +12,8 @@ which note there, each agent's mirror, each git remote. :mod:`scout.kb.name_trac
 - renames a file whose own name holds theirs, and every link to it;
 - saves the files the vault's history tracks as one commit, whose message names nobody. Logs and caches aren't in the
   history, so they are changed in place after it;
+- keeps two lists that name nobody: the imported notes not to bring in again (in ``import_notes.FORGOTTEN``), and the
+  earlier changes whose words runs are no longer shown (in ``undone.HIDDEN``);
 - deletes this computer's search indexes and agents' cached views of the vault, which Scout builds again when needed.
 
 **What it leaves, and says so:**
@@ -42,7 +44,7 @@ import posixpath
 import re
 import shutil
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -53,8 +55,8 @@ from scout import delegate_apply as da
 from scout.changes import actions
 from scout.changes.actions import ActionRefused, _Op
 from scout.errors import ScoutError
+from scout.kb import import_notes, rename, undo, undone
 from scout.kb import name_trace as nt
-from scout.kb import rename, undo
 from scout.kb.name_uses import NameIndex, Use, file_links, frontmatter_end, links, uses
 from scout.kb.outbound import ALLOW_MARKER
 from scout.kb.privacy import classifier_block, classify, decode_head
@@ -113,6 +115,7 @@ def identify(vault: _Vault, asked: str, also: Sequence[str] = ()) -> nt.Person:
     exact: list[str] = []
     possible: list[str] = []
     joined: list[str] = []
+    unspaced: list[str] = []
     added: list[str] = []
     for name in dict.fromkeys([*given, *([display, own.stem, *own.declared] if own else [])]):
         words = nt.words_of(name)
@@ -134,11 +137,13 @@ def identify(vault: _Vault, asked: str, also: Sequence[str] = ()) -> nt.Person:
             one = "".join(words)
             if len(one) >= 6 and one.isalpha():
                 joined.append(one)
+            elif not one.isascii() and one.isalpha() and one == one.upper() == one.lower():
+                unspaced.append(one)  # how Japanese and Chinese write a full name, but maybe part of a longer one
     names, exact = _once(names), _once(exact)
     sure = {" ".join(nt.words_of(n)).casefold() for n in names}
     possible = [
         p
-        for p in _once(possible)
+        for p in _once([*unspaced, *possible])
         if p.casefold() not in sure and any(c.isalpha() for c in p) and len(p) >= (3 if p.isascii() else 2)
     ]
     person = nt.Person(display, rel, tuple(names), tuple(exact), tuple(possible), tuple(_once(joined)), tuple(added))
@@ -504,6 +509,7 @@ class Removal:
 
     ops: list[_Op] = field(default_factory=list)  # one save
     files: list[undo.FileUndo] = field(default_factory=list)
+    unsaved: list[_Op] = field(default_factory=list)  # written after the save: the vault's .gitignore covers them
     untracked: list[str] = field(default_factory=list)  # logs and caches, changed in place after the save
     left: dict[str, str] = field(default_factory=dict)  # path -> a key of LEFT
     notices: list[str] = field(default_factory=list)
@@ -517,15 +523,15 @@ class Removal:
     def code(self) -> str:
         """Names this very change: the same only while the same files would become the same."""
         digest = hashlib.sha256()
-        for op in self.ops:
+        for op in [*self.ops, *self.unsaved]:
             digest.update(json.dumps([op.path, op.data is None, len(op.data or b"")]).encode() + (op.data or b""))
-        if not self.ops:
+        if not self.ops and not self.unsaved:
             digest.update(json.dumps(self.untracked).encode())
         return digest.hexdigest()[:10]
 
     @property
     def any(self) -> bool:
-        return bool(self.ops or self.untracked)
+        return bool(self.ops or self.unsaved or self.untracked)
 
     def preview(self) -> list[str]:
         """Every change, for the owner to read before they say yes."""
@@ -622,7 +628,7 @@ def _scrubbed(scrub: _Scrub, rel: str, data: bytes) -> bytes:
     return scrub._names(text).encode("utf-8")
 
 
-def work_out(vault: _Vault, person: nt.Person, traces: Sequence[nt.FileTrace]) -> Removal:
+def work_out(vault: _Vault, person: nt.Person, traces: Sequence[nt.FileTrace], history: nt.History) -> Removal:
     """What the removal would change. Writes nothing."""
     out = Removal()
     saved = rename._saved(vault.root)
@@ -673,6 +679,7 @@ def work_out(vault: _Vault, person: nt.Person, traces: Sequence[nt.FileTrace]) -
             del final[rel]
             final[new] = data.decode("utf-8")
             _check_private(vault, rel, new, data)
+    _remember(vault, person, finder, states, history, out)
     out.ops.sort(key=lambda op: op.path)
     _check_links(vault, person, moved, final)
     if covered := undo.ignored(vault.root, out.ops):
@@ -680,6 +687,88 @@ def work_out(vault: _Vault, person: nt.Person, traces: Sequence[nt.FileTrace]) -
     rename._check_saved(vault, [op.path for op in out.ops])
     _notices(vault, person, traces, out)
     return out
+
+
+def _remember(
+    vault: _Vault,
+    person: nt.Person,
+    finder: nt.Finder,
+    states: Mapping[str, actions._State],
+    history: nt.History,
+    out: Removal,
+) -> None:
+    """Add to ``out`` what keeps the person from coming back: the two lists of the module's docstring."""
+    gone: set[str] = set()
+    copies = 0
+    for op in [op for op in out.ops if op.expect[0] == "file"]:  # each file as it was
+        was = import_notes.copies_of(op.path, op.expect[1])
+        copies += bool(was)
+        theirs = [c.source for c in was if op.path == person.rel or finder.sure(c.source)]
+        gone |= set(map(import_notes.forgotten_line, theirs))
+        if not was and op.data is None and op.path.startswith("/".join(import_notes.IMPORTED) + "/"):
+            gone.add(import_notes.forgotten_line(op.path))
+    if gone:
+        _keep_list(vault, person, import_notes.FORGOTTEN, "", lambda new: "".join(f"{i}\n" for i in new), gone, out)
+        out.notices.append("A later `kb import` of the same folder leaves out the notes and pictures that name them.")
+    if copies:
+        out.notices.append(
+            "The folder you imported still names them: a note that is new or changed there brings the name in again."
+        )
+    try:
+        found = undone.naming(vault.root, lambda t: bool(finder.sure(t)))
+    except undone.Unreadable as e:
+        raise RepoSyncError("git_unreadable", f"refused: {e}") from e
+    versions = {undone.version_of(blob) for blob, theirs in history.judged.items() if theirs}
+    as_json = lambda items: json.dumps(  # noqa: E731
+        {"undos": [i for i in items if i in found], "versions": [i for i in items if i in versions]}, indent=1
+    )
+    if _keep_list(vault, person, undone.HIDDEN, ".json", as_json, {*found, *versions}, out):
+        if found:
+            out.notices.append(
+                f"{count(len(found), 'change')} you undid before {agree(len(found), 'names', 'name')} them: runs are "
+                "no longer shown what it said."
+            )
+        if versions:
+            out.notices.append(
+                "`kb delta --diff`, where runs see what changed lately, leaves out the text of files that named them. "
+                "File names, save messages and `git show` can still name them."
+            )
+    if not history.readable:
+        out.notices.append("The history couldn't be read, so `kb delta --diff` may still show runs what named them.")
+    if out.unsaved:
+        out.notices.append(
+            f"The vault's .gitignore covers {', '.join(op.path for op in out.unsaved)}, so the save leaves it out. If "
+            "you take this removal back, delete that too."
+        )
+
+
+def _keep_list(
+    vault: _Vault,
+    person: nt.Person,
+    folder: str,
+    ending: str,
+    write: Callable[[list[str]], str],
+    items: Collection[str],
+    out: Removal,
+) -> bool:
+    """Add a list to ``out`` as a file of its own; False when this person's files there have every item already.
+
+    Its name is a hash of the person and one of what it says, so two people never share a file, and no removal changes
+    another's: taking one back would then show the other person again, or not work at all."""
+    who = hashlib.sha256(person.name.casefold().encode()).hexdigest()[:8]
+    listed: set[str] = set()
+    for path in (vault.root / folder).glob(f"{who}-*{ending}"):
+        kind, data, _mode = actions._current(path)
+        if kind == "file":
+            listed |= set(re.findall(r'[^"\n]+', data.decode("utf-8", "replace")))
+    if set(items) <= listed:
+        return False
+    text = write(sorted(items))
+    rel = f"{folder}/{who}-{hashlib.sha256(text.encode()).hexdigest()[:16]}{ending}"
+    state = actions._current(vault.root / rel)
+    op = _Op(rel, text.encode(), state[2] or 0o644, expect=state)
+    (out.unsaved if _ignored(vault.root, [rel]) else out.ops).append(op)
+    return True
 
 
 def _new_paths(vault: _Vault, person: nt.Person, scrub: _Scrub, rels: Sequence[str]) -> dict[str, str]:
@@ -733,9 +822,10 @@ def _notices(vault: _Vault, person: nt.Person, traces: Sequence[nt.FileTrace], o
     label = vault.labels.get(person.rel or "")
     if label is not None and label.visibility == "private" and maybe:
         words = ", ".join(person.possible)
-        out.notices.append(
+        out.notices.insert(
+            0,
             f"Their note is private, so until now Scout kept lines naming them ({words}) out of shared copies. Once it "
-            "is gone, the possible mentions listed can be shared. Go through those first."
+            "is gone, the possible mentions listed can be shared. Go through those first.",
         )
     if out.files:
         out.notices.append(
@@ -996,16 +1086,16 @@ def report(
     person = identify(vault, asked, also)
     out = _look(vault, person)
     try:
-        out.removal = work_out(vault, person, out.files)
+        out.removal = work_out(vault, person, out.files, out.history)
     except Refused as e:
         out.refused = e
     return out
 
 
-def _look(vault: _Vault, person: nt.Person) -> Report:
+def _look(vault: _Vault, person: nt.Person, before: nt.History | None = None) -> Report:
     finder = nt.Finder(person)
     files, blind = nt.trace_files(vault.root, finder, _linked(vault, person))
-    history = nt.trace_history(vault.root, finder)
+    history = nt.trace_history(vault.root, finder, before)
     copies, problems = nt.trace_copies(vault.root, history)
     try:
         shared = nt.shared_with(vault.root, [f.path for f in files if f.sure])
@@ -1054,7 +1144,8 @@ def apply(
         vault = _open(root, reader)
         person = identify(vault, asked, also)
         files, _blind = nt.trace_files(root, nt.Finder(person), _linked(vault, person))
-        removal = work_out(vault, person, files)
+        history = nt.trace_history(root, nt.Finder(person))
+        removal = work_out(vault, person, files, history)
         if not removal.any:
             raise Refused("nothing_to_do", "nothing here can be removed")
         if removal.code != confirm:
@@ -1066,13 +1157,22 @@ def apply(
             removal.commit = undo.commit_ops(
                 root,
                 removal.ops,
-                f"scout: removed a person's name from {count(len(removal.files), 'file')}",
+                f"scout: removed a person's name from {count(len(removal.files), 'file')}"
+                if removal.files
+                else "scout: stopped showing runs earlier changes that name a person",
                 commit or _commit,
+            )
+        try:
+            actions._write(root, removal.unsaved)
+        except (ActionRefused, OSError):
+            removal.notices.append(
+                f"{', '.join(op.path for op in removal.unsaved)} couldn't be written: runs may still be shown what "
+                "you undid, or a later import may bring the person back."
             )
         _untracked(vault, person, removal)
         removal.done = True
         _forget_derived(root, removal)
-    after = _look(_open(root, reader), replace(person, rel=None))
+    after = _look(_open(root, reader), replace(person, rel=None), history)
     after.removal = removal
     return after
 

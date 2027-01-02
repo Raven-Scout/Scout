@@ -19,6 +19,12 @@ gone. A note renamed since is followed to its new path, and one merged into anot
 What an import of the owner's own notes had written is never listed: only the owner can import, so no run could make
 that change again.
 
+**A person taken out of the vault.** What an undo gave back stays in the history, and so does its reason, so
+``scoutctl kb forget`` lists the undos that name the person (:data:`HIDDEN`: each by its time and its subject's hash,
+which a sync that replays the commit keeps). It lists the earlier versions of files that name them there too, for
+``scoutctl kb delta --diff``. For one of those only the note and the time are shown, never what the
+change or the reason said.
+
 **Who sees it.** Runs and the owner: any other reader gets nothing. A path the reader may not see is left out, and
 each row carries the note's label, the private one of the versions before the undo, after it and now. ``reason`` is
 labelled apart (``reason_visibility``): one reason covers every note of the undo, a private one included.
@@ -26,8 +32,10 @@ labelled apart (``reason_visibility``): one reason covers every note of the undo
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -53,6 +61,7 @@ if TYPE_CHECKING:
     from scout.kb.privacy import Label
     from scout.kb.read import Output
 
+HIDDEN = ".scout-state/hidden-undos"  # one file for each removal, so taking one back never touches another's
 MAX_UNDOS = 500  # undo commits looked at, newest first
 _STAMPS = re.compile(
     r"^(?:last_updated|last_verified|verified_against|as_of|updated)\s*:|^\*\*Last (?:updated|verified):"
@@ -104,6 +113,7 @@ class _UndoCommit:
     of: tuple[str, ...]
     reason: str | None
     joint: bool  # it took back a rename or a merge of notes, links in other notes included
+    key: str = ""  # names the undo in :data:`HIDDEN`
 
 
 def _undo_commits(vault: Path) -> list[_UndoCommit]:
@@ -127,7 +137,70 @@ def _undo_commits(vault: Path) -> list[_UndoCommit]:
         parents = fields[1].split()
         if found is not None and parents:
             joint = f"\n{JOINT_TRAILER}: " in fields[3]
-            out.append(_UndoCommit(fields[0].strip(), parents[0], fields[2], found.kind, found.of, found.reason, joint))
+            key = key_of(fields[2], fields[3])
+            out.append(
+                _UndoCommit(fields[0].strip(), parents[0], fields[2], found.kind, found.of, found.reason, joint, key)
+            )
+    return out
+
+
+def key_of(at: str, message: str) -> str:
+    """What names an undo in :data:`HIDDEN`: its author date (``%aI``) and its subject's hash."""
+    return f"{at} {hashlib.sha256(message.split(chr(10), 1)[0].encode()).hexdigest()[:12]}"
+
+
+def hidden(vault: Path) -> frozenset[str]:
+    """The keys of the undos in :data:`HIDDEN`. :class:`Unreadable` when a file can't be read: never "none"."""
+    return _listed(vault, "undos")
+
+
+def hidden_versions(vault: Path) -> frozenset[str]:
+    """The versions of files in :data:`HIDDEN`, as :func:`version_of` names them; it raises as :func:`hidden` does."""
+    return _listed(vault, "versions")
+
+
+def version_of(blob: str) -> str:
+    """What names one version of a file in :data:`HIDDEN`: the start of git's hash of it, the same in every save."""
+    return blob[:16]
+
+
+def _listed(vault: Path, kind: str) -> frozenset[str]:
+    out: set[str] = set()
+    name = HIDDEN
+    try:
+        for path in sorted((vault / HIDDEN).iterdir()):
+            if path.suffix != ".json":
+                continue
+            name = f"{HIDDEN}/{path.name}"
+            keys = json.loads(path.read_text(encoding="utf-8"))[kind]
+            if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+                raise ValueError
+            out |= set(keys)
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Unreadable(
+            f"{name} can't be read. It says which earlier changes name a person you took out. Put it back with "
+            f"`git checkout -- {name}`, or delete it if runs may be shown those changes"
+        ) from e
+    return frozenset(out)
+
+
+def naming(vault: Path, names: Callable[[str], bool]) -> list[str]:
+    """The keys of the undos whose reason, notes or change ``names`` says yes to."""
+    out = []
+    for undo in _undo_commits(vault):
+        if undo.kind == PUT_BACK:
+            continue
+        said = [undo.reason or ""]
+        for change in _changes(vault, undo):
+            with_it, without = actions._blob(vault, change.with_it), actions._blob(vault, change.without)
+            if with_it is None or without is None:
+                raise Unreadable("a note's earlier version can't be read")
+            shown = _file(_kind(change), change.path, without, with_it, None).diff or ""
+            said += [change.path, change.left_at, *(line[1:] for line in shown.split("\n")), shown]
+        if any(map(names, said)):
+            out.append(undo.key)
     return out
 
 
@@ -341,6 +414,7 @@ def undone(vault: Path, reader: str, paths: Sequence[str] = ()) -> list[Undone]:
     if not actions._at_top(vault):
         raise Unreadable(f"{vault} isn't the top folder of a git repository")
     policy, by_sha, back = load_policy(vault), {c.sha: c for c in commits}, _given_back(vault, commits)
+    quiet = hidden(vault)
     out: list[Undone] = []
     with BlobHeads(vault) as heads:
         reading = _Reading(vault, _Labeller(vault, policy, heads))
@@ -353,6 +427,10 @@ def undone(vault: Path, reader: str, paths: Sequence[str] = ()) -> list[Undone]:
                 found = None if settled & {change.path, change.left_at} else _standing(reading, undo, change)
                 label = reading.label(undo, change, found[0] if found else None)
                 private = private or label.visibility == "private"
+                if undo.key in quiet and found is not None:
+                    if _kind(change) not in ("edited", "deleted"):
+                        continue  # its path may be all that is left of the name
+                    found = found[0], FileUndo(found[0], found[1].action)
                 if found is not None and visible_to(label, reader, policy) and _named(paths, found[0], change):
                     rows.append((change, *found, label))
             out += [
@@ -362,7 +440,7 @@ def undone(vault: Path, reader: str, paths: Sequence[str] = ()) -> list[Undone]:
                     moved_to=change.left_at if _kind(change) == "moved" else None,
                     commit=undo.sha,
                     undone_at=undo.at,
-                    reason=undo.reason,
+                    reason=None if undo.key in quiet else undo.reason,
                     diff=shown.diff,
                     diff_cut=shown.diff_cut,
                     label=label,

@@ -678,11 +678,19 @@ def _record(vault: Path, undo: Undo, reason: str | None) -> Trailers:
 
 
 def _first_reason(vault: Path, gave_back: Sequence[Trailers]) -> str | None:
-    """The one reason of the undos that ``gave_back`` undid; None with several, or when one can't be read."""
+    """The one reason of the undos that ``gave_back`` undid; None with several, when one can't be read, or when it
+    names a person ``kb forget`` took out."""
+    from scout.kb import undone
+
+    try:
+        quiet = undone.hidden(vault)
+    except undone.Unreadable:
+        return None
     reasons = set()
     for sha in {sha for record in gave_back for sha in record.of}:
-        first = read_trailers(actions._git(vault, "log", "-1", "--format=%B", sha, "--") or "")
-        reasons.add(first.reason if first else None)
+        at, _, message = (actions._git(vault, "log", "-1", "--format=%aI%x1f%B", sha, "--") or "").partition("\x1f")
+        first = read_trailers(message)
+        reasons.add(first.reason if first and undone.key_of(at.strip(), message) not in quiet else None)
     return reasons.pop() if len(reasons) == 1 else None
 
 

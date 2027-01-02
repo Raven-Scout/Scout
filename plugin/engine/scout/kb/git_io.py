@@ -455,6 +455,22 @@ def commit_changes(repo: Path, commit: LogCommit) -> list[Change]:
     return changes
 
 
+def changed_blobs(repo: Path, commit: LogCommit) -> list[tuple[tuple[str, str], set[str]]]:
+    """For each file ``commit`` changed against its first parent: git's hashes of it before and after (zeros for none),
+    and its path, both of them for a rename."""
+    proc = git_bytes(
+        repo, "diff-tree", "-r", "-z", "-M", "--raw", "--no-abbrev", "--no-commit-id", "--relative",
+        *_tree_range(commit), check=True,
+    )  # fmt: skip
+    out: list[tuple[tuple[str, str], set[str]]] = []
+    for part in _text(proc.stdout).split("\0"):
+        if part.startswith(":") and (row := part.split(" ")) and len(row) == 5:
+            out.append(((row[2], row[3]), set()))
+        elif part and out:
+            out[-1][1].add(part)
+    return out
+
+
 def commit_diff(repo: Path, commit: LogCommit, paths: Sequence[str]) -> str:
     """``commit``'s unified diff against its first parent, limited to ``paths``
     (binary files as git summarises them; bad UTF-8 replaced). No paths, no diff."""

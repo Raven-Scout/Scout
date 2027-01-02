@@ -77,6 +77,7 @@ _TOO_BIG = f"over {MAX_NOTE_BYTES // 1_000_000} MB"
 _NOT_DOWNLOADED = "still in iCloud, not on this computer"
 _LINKED = "a link to somewhere else"
 _EXCLUDED = "left out by --exclude"
+_FORGOTTEN = "taken out of Scout with `kb forget`"
 _OTHER_ENDING = "named .markdown (only .md files come in)"
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -87,8 +88,29 @@ _NAMING = ("name", "title", "aliases")
 _MARKED = re.compile(r"""["']?visibility["']?\s*:\s*\[?\s*["']?private\b""", re.IGNORECASE)
 
 
+# What `kb forget` took out of the copies, by hash, so the lists name nobody: a folder with one file for each removal,
+# so that taking one back never touches another's, and one line in it for each note or picture.
+FORGOTTEN = "/".join((*IMPORTED, ".forgotten"))
+
+
+def forgotten_line(path: str) -> str:
+    """The line of :data:`FORGOTTEN` for a note's path in its folder, or a picture's copy's path in the vault."""
+    return hashlib.sha256(unicodedata.normalize("NFC", path).casefold().encode("utf-8", "surrogateescape")).hexdigest()
+
+
 class ImportRefused(Exception):
     """Nothing was written; the message says why and what to do."""
+
+
+def _forgotten(vault: Path) -> frozenset[str]:
+    """Every line of :data:`FORGOTTEN`. Refused when a file can't be read, as a note could come back."""
+    try:
+        files = [p.read_bytes() for p in (vault / FORGOTTEN).iterdir() if p.is_file()]
+    except FileNotFoundError:
+        return frozenset()
+    except OSError as e:
+        raise ImportRefused(f"refused: {FORGOTTEN}/, what `kb forget` took out, can't be read ({e.strerror})") from e
+    return frozenset(line for data in files for line in data.decode("utf-8", "replace").split())
 
 
 @dataclass
@@ -640,7 +662,6 @@ def plan_import(
         plan.left_out.setdefault(why, []).append(rel)
 
     notes, others, plan.with_key = _read_folder(folder, exclude, include, left)
-    plan.notes = len(notes)
     ours: dict[str, Copy] = {}
     copies = sorted(copies, key=lambda c: c.merged)  # a note's own copy first, should the owner have put one back
     for c in copies:
@@ -654,8 +675,15 @@ def plan_import(
         if c.import_id in former and (moved or not c.intact):
             ours.setdefault(c.source, c)
 
+    forgotten = _forgotten(vault)
+    for rel in [r for r in notes if forgotten_line(r) in forgotten and r not in ours]:
+        if not any_covers(tuple(include), rel):
+            left(_FORGOTTEN, rel)
+            del notes[rel]
+    plan.notes = len(notes)
+    plan.with_key = [rel for rel in plan.with_key if rel in notes]
     at, opened = _place(plan, notes, ours, [*vault_notes, *(c.path for c in copies)], vault_notes, open_names)
-    pictures = _Attachments(plan, set(others))
+    pictures = _Attachments(plan, set(others), forgotten, include)
     by_name = {n: rel for rel in sorted(notes, reverse=True) for n in notes[rel].names()[1:]}
     links = Folder([*notes, *others, *(r for rels in plan.left_out.values() for r in rels)], by_name)
 
@@ -740,8 +768,8 @@ class _Attachments:
     is never written over.
     """
 
-    def __init__(self, plan: Plan, files: set[str]) -> None:
-        self.plan, self.files = plan, files
+    def __init__(self, plan: Plan, files: set[str], forgotten: frozenset[str], include: Sequence[str]) -> None:
+        self.plan, self.files, self.forgotten, self.include = plan, files, forgotten, tuple(include)
         self.at: dict[str, str | None] = {}
         self.there: list[str] = []
 
@@ -750,7 +778,7 @@ class _Attachments:
             return None
         if rel not in self.at:
             self.at[rel] = self._bring(rel)
-            if self.at[rel] is None:
+            if self.at[rel] is None and rel not in self.plan.left_out.get(_FORGOTTEN, []):
                 self.plan.left_attachments.append(rel)
         return self.at[rel]
 
@@ -766,6 +794,9 @@ class _Attachments:
         if data is None:
             return None
         path = "/".join((self.plan.into, *map(_part, folders), f"{_part(stem)}-{_digest(data)}{ext.lower()}"))
+        if forgotten_line(path) in self.forgotten and not any_covers(self.include, rel):
+            self.plan.left_out.setdefault(_FORGOTTEN, []).append(rel)
+            return None
         if os.path.lexists(self.plan.vault / path):
             self.there.append(path)
         elif not any(w.path == path for w in self.plan.attachments):
@@ -847,6 +878,8 @@ def lines(plan: Plan) -> list[str]:
                        f"doesn't copy: {_some(plan.left_attachments)}")  # fmt: skip
         if {MARKED_PRIVATE, HOLDS_KEY} & set(plan.left_out):
             out.append("  To bring one of the private or key-holding notes in anyway: --include '<path or pattern>'")
+        if _FORGOTTEN in plan.left_out:
+            out.append("  To bring one you took out back in: --include '<path or pattern>'")
     if plan.with_key:
         out += ["", f"Holding what looks like a key or token, and coming in because of --include: "
                 f"{_some(plan.with_key)}"]  # fmt: skip

@@ -170,7 +170,9 @@ def _longer(text: str, start: int, end: int, *, person: bool = False) -> bool:
     loud = text[start:end].isupper()
     if person:
         return bool(re.search(r"[^\W\d_]{2}", before + " " + after))
-    if m := re.match(r"[-_]([^\W\d_]{2,})", after):
+    if re.match(r"-[0-9a-f]{8}(?![^\W_])", after):
+        pass  # what `kb import` puts after a name to tell two files apart
+    elif m := re.match(r"[-_]([^\W\d_]{2,})", after):
         if m.group(1).casefold() not in _BESIDE:
             return True
     elif m := re.match(r"(?:[ \t\xa0]+|%20|\+)([^\W\d_]{2,})", after):
@@ -574,6 +576,7 @@ class History:
     messages: int = 0  # saves whose message, author or committer does
     too_large: int = 0
     readable: bool = True
+    judged: dict[str, bool] = field(default_factory=dict)  # every version looked at -> whether it names them
 
     @property
     def files(self) -> int:
@@ -625,9 +628,10 @@ def _batch(root: Path, shas: Sequence[str]) -> Iterator[tuple[str, bytes]]:
         reader.close()
 
 
-def trace_history(root: Path, finder: Finder) -> History:
-    """Every old version of a file, old file name and save message that names the person."""
-    out = History()
+def trace_history(root: Path, finder: Finder, before: History | None = None) -> History:
+    """Every old version of a file, old file name and save message that names the person. ``before``: an earlier look
+    for the same person, so only the versions made since are read."""
+    out = History(judged=dict(before.judged) if before else {})
     sizes = _git(root, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname) %(objectsize)")
     known = objects_of(root, "--all", "--reflog")
     if sizes is None or known is None:
@@ -644,8 +648,9 @@ def trace_history(root: Path, finder: Finder) -> History:
             blobs.append(sha)
         elif kind in ("commit", "tag"):
             commits.append(sha)
-    for sha, data in _batch(root, blobs):
-        if finder.holds(data):
+    out.judged |= {sha: finder.holds(data) for sha, data in _batch(root, [b for b in blobs if b not in out.judged])}
+    for sha in blobs:
+        if out.judged[sha]:
             if sha in current:
                 out.now.add(sha)
             else:
