@@ -75,7 +75,7 @@ from scout.kb.reader import ELSEWHERE_READER, delegate_id
 
 RELATE_CACHE_DIR = ".scout-cache/relate"
 _CACHE_PARTS = tuple(RELATE_CACHE_DIR.split("/"))
-SNAPSHOT_SCHEMA_VERSION = 2  # 2: relationships from note properties
+SNAPSHOT_SCHEMA_VERSION = 3  # 2: relationships from note properties; 3: a link in another script has a normalized key
 LOAD_BATCH = 500
 MAX_CYPHER_HOPS = 500
 

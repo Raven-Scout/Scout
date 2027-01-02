@@ -27,6 +27,7 @@ from pathlib import Path, PurePosixPath
 from scout.first_run.claude import Briefing, Entry, _sanitize
 from scout.first_run.model import TRY_MARKER, Item, SourceReport
 from scout.ids import new_short_prefix
+from scout.kb.word_forms import fold
 from scout.safe_write import atomic_write_text
 
 MARKER = TRY_MARKER
@@ -200,7 +201,7 @@ def _slug_map(names: set[str], recorded: dict[str, str] | None = None, taken: se
     used = set(recorded.values()) | (taken or set())
     out = {name: recorded[name] for name in names if name in recorded}
     for name in sorted(names - out.keys()):
-        base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "misc"
+        base = re.sub(r"[^a-z0-9]+", "-", fold(name)).strip("-") or "misc"
         slug, n = base, 2
         while slug in used or slug in RESERVED_SLUGS:
             slug, n = f"{base}-{n}", n + 1

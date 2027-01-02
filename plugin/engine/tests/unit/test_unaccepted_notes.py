@@ -188,6 +188,18 @@ def test_a_link_by_a_title_yaml_respelled_is_not_passed_on(unaccepted_vault: Pat
         assert traces(run.output) == [], command
 
 
+@pytest.mark.parametrize(
+    ("title", "link"),
+    [("Отчёт о вомбатах", "отчет о вомбатах"), ("Žlutý vombat", "ZLUTY VOMBAT"), ("顧客 会議", "顧客-会議")],
+)
+def test_a_title_in_any_script_is_known_however_a_link_writes_it(unaccepted_vault: Path, title: str, link: str) -> None:
+    text = f"---\n{yaml.safe_dump({'title': title}, allow_unicode=True)}---\n\nNo heading here.\n"
+    (unaccepted_vault / NOTE).write_text(text, encoding="utf-8")
+    keys = unaccepted_keys(unaccepted_vault, "autonomous")
+    assert names_one(link, keys) and names_one(f"{link}#Part|other", keys)
+    assert not names_one("Другая заметка", keys)
+
+
 # Ends that keep a header from loading: it holds itself, has a list as a key, a merge key, broken YAML, no close.
 UNREADABLE = {
     "itself": "self: &r [*r]\n---\n",
