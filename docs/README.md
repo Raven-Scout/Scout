@@ -11,6 +11,7 @@ Design docs and implementation plans for features in this repo. Filed by topic, 
 | [Extending Scout](extending.md) | How to add a connector, a skill or an instruction. |
 | [Architecture](architecture/README.md) | System context, components, deployment, and scheduled runs. |
 | [MCP server](mcp-server.md) | Server setup and tools. |
+| [Importing notes](importing-notes.md) | Bring an Obsidian vault or a folder of Markdown notes into Scout. |
 | [Query CLI](query-cli.md) | Command-line queries against the knowledge base. |
 | [Runtimes](runtimes.md) | Runtime choices and how Scout launches work. |
 | [Environment reference](reference/environment.md) | Configuration and environment variables. |
