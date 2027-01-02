@@ -7,10 +7,11 @@ runner's last step, ``scoutctl brain-reads record``, reads the session's transcr
 
     {"ts": "…", "run_id": "…", "mode": "morning-briefing", "runner": "scout", "status": "ok", "reason": null,
      "attempts": 1, "subagents_unread": 0, "files": [{"file": "SKILL.md", "given": true, "reason": null,
-       "lines": 2228, "lines_read": 1160, "lines_read_by_subagents_only": 0,
+       "lines": 2228, "lines_read": 1160, "lines_read_by_subagents_only": 0, "lines_read_at_least": null,
        "session": {"full_reads": 0, "partial_reads": 3, "unplaced_reads": 0, "shell_reads": 0, "shell_mentions": 1},
        "subagents": {…the same counts…},
-       "sections": [["core/run-modes › Weekend Scope", 9, 9, 0], …], "other": {"sections": 2, "lines": 30, "read": 0}}]}
+       "sections": [["core/run-modes › Weekend Scope", 9, 9, 0], …], "other": {"sections": 2, "lines": 30, "read": 0},
+       "sections_at_least": null}]}
 
 A section is a heading (levels 1 to 3) and the lines up to the next one: its lines, how many of them the run read,
 and how many of those only a subagent read. **Its name is always the text of a heading Scout ships** under ``phases/``,
@@ -19,8 +20,14 @@ with its ``{{PLACEHOLDER}}`` as shipped. An owner can edit a brain file, so any 
 
 **A row says what it doesn't know.** ``status`` is ``unknown``, with a ``reason``, when the transcript is missing,
 unreadable or took too long, and a file's ``reason`` says why the lines the run read of it aren't known
-(:data:`FILE_REASONS`): its ``lines_read`` and ``sections`` are then null, never 0. What no row can show is
-:data:`NOT_SEEN`.
+(:data:`FILE_REASONS`): its ``lines_read`` and ``sections`` are then null, never 0. When the reason is ``unplaced`` the
+row still keeps what is known, apart and under names that say it is a lower bound: ``lines_read_at_least`` and
+``sections_at_least`` (null otherwise, and absent from older rows). A section not in full there may have been read all
+the same. What no row can show is :data:`NOT_SEEN`.
+
+**Shell commands.** ``shell_reads`` counts the commands that returned text of the file, or may have, and
+``shell_mentions`` those that only name it (``wc``, ``grep -c``). :mod:`scout.brain_shell` finds the lines a command
+returned; one whose lines it can't all name makes the file ``unplaced``, unless the run is known to have read all of it.
 
 **It can't change a run.** It starts after the session has exited and the runner has recorded everything else, reads
 within :data:`TIME_LIMIT_S`, and the runner ignores its exit code.
@@ -45,7 +52,7 @@ from typing import Any
 
 import yaml
 
-from scout import error_log, jsonl_log, paths, safe_write
+from scout import brain_shell, error_log, jsonl_log, paths, safe_write
 from scout import run_id as run_ids
 from scout.kb.usage.match import expand
 from scout.plural import count
@@ -64,14 +71,15 @@ UNKNOWN = "unknown"
 # Why a run's reads aren't known.
 REASONS = ("other_runtime", "no_transcript", "unreadable", "too_big", "timed_out", "no_phase_files", "error")
 # Why the lines a run read of one file aren't known: the file changed since, can't be read now, or the run read it
-# in a way that doesn't say which lines it got (a shell command, a search, a Read that names no lines).
+# in a way that doesn't say which lines it got (some shell commands, a search, a Read that names no lines).
 UNPLACED = "unplaced"
 FILE_REASONS = ("changed", "unreadable", UNPLACED)
 
 # Printed with every summary: a section with no reads may still have been read one of these ways.
 NOT_SEEN = (
-    "Which lines a shell command or a search returned. A run that read the file that way, and not in full as well, "
-    "is left out of the section figures.",
+    "Which lines some shell commands returned (a loop, a pipe that reshapes the text, a search without line numbers). "
+    "A run with one is left out of the section figures, unless it read the whole file as well. What it is known to "
+    "have read is given apart, as 'known in part'.",
     "A command that reaches the file without naming it (a wildcard, a folder search, a script), or that names it "
     "but has no program known to print files (counted as a mention).",
     "Reads by an attempt that failed and was retried: only the last attempt counts.",
@@ -181,6 +189,7 @@ class Outline:
     last_text_line: int
     where: tuple[str | None, ...]
     others: int  # headings Scout doesn't ship
+    text: tuple[str, ...] = field(default=(), repr=False)  # the lines themselves, to check a command's output against
 
 
 def outline(text: str, shipped: Sequence[Shipped]) -> Outline:
@@ -209,7 +218,7 @@ def outline(text: str, shipped: Sequence[Shipped]) -> Outline:
         part = hit.part
         where[start - 1 : end - 1] = [hit.name] * (end - start)
     last = max((n for n, line in enumerate(lines, 1) if line.strip()), default=0)
-    return Outline(len(lines), last, tuple(where), others)
+    return Outline(len(lines), last, tuple(where), others, tuple(lines))
 
 
 # ----- the transcript ---------------------------------------------------------------------------------------------
@@ -358,12 +367,22 @@ def shell_files(command: str, cwd: str, vault: Vault) -> dict[str, str]:
 
 
 @dataclass
+class Shell:
+    """A shell command that returned text of a brain file, or may have: what it can print, and what came back."""
+
+    parts: brain_shell.Parts
+    output: brain_shell.Output
+
+
+@dataclass
 class Tally:
     """How one brain file was read by the session itself, or by its subagents."""
 
     counts: Counter[str] = field(default_factory=Counter)
     lines: set[int] = field(default_factory=set)
     spans: list[tuple[int, int, int | None]] = field(default_factory=list)  # start, end, the total the tool gave
+    shell: list[Shell | None] = field(default_factory=list)  # one for each shell read
+    blind: bool = False  # it read lines that can't be named
 
 
 @dataclass(frozen=True)
@@ -374,6 +393,7 @@ class Use:
     files: Mapping[str, str]  # file -> READ or MENTION
     subagent: bool
     span: tuple[int, int, int | None] | None  # the lines a Read returned: start, end, the total the tool gave
+    shell: Shell | None = None  # None too for a command whose output went elsewhere
 
 
 @dataclass
@@ -396,6 +416,8 @@ class Scan:
                 continue
             if use.tool != "Read":
                 out.counts["shell_reads" if how == READ else "shell_mentions"] += 1
+                if how == READ:
+                    out.shell.append(use.shell)
             elif use.span:
                 out.spans.append(use.span)
             else:
@@ -404,10 +426,17 @@ class Scan:
 
 
 _NUMBERED_RE = re.compile(r"^ *(\d{1,9})(?:\t|→)", re.M)
+_NUMBERED_LINE_RE = re.compile(r"^ *\d{1,9}(?:\t|→)(.*)$", re.M)
 
 
 def _int(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _text(content: object) -> str:
+    if isinstance(content, list):
+        content = "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
+    return content if isinstance(content, str) else ""
 
 
 def _span(content: object, detail: object) -> tuple[int, int, int | None] | None:
@@ -416,10 +445,8 @@ def _span(content: object, detail: object) -> tuple[int, int, int | None] | None
     info = detail.get("file") if isinstance(detail, dict) else None
     info = info if isinstance(info, dict) else {}
     total = _int(info.get("totalLines")) or None
-    if isinstance(content, list):
-        content = "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict))
     start = end = 0
-    for m in _NUMBERED_RE.finditer(content if isinstance(content, str) else ""):
+    for m in _NUMBERED_RE.finditer(_text(content)):
         n = int(m.group(1))
         if not start:
             start = end = n
@@ -441,13 +468,20 @@ def _lines(path: Path) -> Iterator[bytes]:
 def scan(path: Path, vault: Vault, *, cwd: str, subagent: bool = False, into: Scan | None = None) -> Scan:
     """Read one transcript. Only lines that can matter are decoded: a transcript runs to many megabytes.
 
-    A read counts once its result is there and isn't an error, so a denied, failed or interrupted one doesn't.
+    A read counts once its result is there and isn't an error, so a denied, failed or interrupted one doesn't. A shell
+    command that ran and then failed still returned what it printed.
+
+    An output too long to show is saved to a file, and the session gets the start of it. When it then reads all of that
+    file, it got the rest too.
     """
     out = into or Scan()
-    pending: dict[str, tuple[str, dict[str, str], bool]] = {}  # tool_use id -> (tool, {file: how}, subagent)
+    # tool_use id -> (tool, {file: how}, subagent, what the command can print)
+    pending: dict[str, tuple[str, dict[str, str], bool, brain_shell.Parts | None]] = {}
+    saved: dict[str, brain_shell.Output] = {}  # the file an output was saved to -> the output
+    opened: dict[str, str] = {}  # tool_use id of a Read of one -> the file
     for line in _lines(path):
-        named = b'"tool_use"' in line and any(n in line for n in _NAMES)
-        answers = bool(pending) and b'"tool_result"' in line and any(i.encode() in line for i in pending)
+        named = b'"tool_use"' in line and any(n in line for n in (*_NAMES, *(s.encode() for s in saved)))
+        answers = b'"tool_result"' in line and any(i.encode() in line for i in (*pending, *opened))
         if not (named or answers or b'"custom-title"' in line):
             continue
         try:
@@ -473,19 +507,39 @@ def scan(path: Path, vault: Vault, *, cwd: str, subagent: bool = False, into: Sc
                 if not isinstance(block.get("id"), str) or not isinstance(given, dict):
                     continue
                 files: dict[str, str] = {}
+                parts = None
                 if tool == "Bash" and isinstance(given.get("command"), str):
                     files = shell_files(given["command"], here, vault)
+                    if READ in files.values():
+                        parts = brain_shell.parts(given["command"], here, vault.brain)
+                        files = {f: MENTION if parts.silent(f) else how for f, how in files.items()}
+                        if given.get("run_in_background") is True:
+                            parts = None
+                elif tool == "Read" and given.get("file_path") in saved:
+                    opened[block["id"]] = given["file_path"]
                 elif tool in ("Read", "Grep"):
                     name = vault.brain(given.get("file_path" if tool == "Read" else "path"), here)
                     files = {name: READ} if name else {}
                 if files:
-                    pending[block["id"]] = (str(tool), files, sub)
+                    pending[block["id"]] = (str(tool), files, sub, parts)
             elif block.get("type") == "tool_result" and block.get("tool_use_id") in pending:
-                tool, files, sub_use = pending.pop(block["tool_use_id"])
-                if block.get("is_error") is True:
+                tool, files, sub_use, parts = pending.pop(block["tool_use_id"])
+                result = _text(block.get("content"))
+                if block.get("is_error") is True and not (tool == "Bash" and brain_shell.ran(result)):
                     continue
-                span = _span(block.get("content"), row.get("toolUseResult")) if tool == "Read" else None
-                out.add(block["tool_use_id"], Use(tool, files, sub_use, span))
+                detail = row.get("toolUseResult")
+                span = _span(block.get("content"), detail) if tool == "Read" else None
+                shell = None
+                if parts and not (isinstance(detail, dict) and detail.get("backgroundTaskId")):
+                    shell = Shell(parts, brain_shell.Output.of(result))
+                    if shell.output.saved:
+                        saved[shell.output.saved] = shell.output
+                out.add(block["tool_use_id"], Use(tool, files, sub_use, span, shell))
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in opened:
+                output = saved[opened.pop(block["tool_use_id"])]
+                span = _span(block.get("content"), row.get("toolUseResult"))
+                if block.get("is_error") is not True and span and span[0] == 1 and span[2] and span[1] >= span[2]:
+                    output.read_back("\n".join(_NUMBERED_LINE_RE.findall(_text(block.get("content")))))
     return out
 
 
@@ -539,8 +593,8 @@ def _outline_of(
     return outline(data.decode("utf-8", "replace"), shipped) if same else "changed"
 
 
-def _place(tally: Tally, sections: Outline | None) -> None:
-    """Judge each Read full or partial, and mark the lines it returned."""
+def _place(tally: Tally, file: str, sections: Outline | None, texts: Mapping[str, Sequence[str]]) -> None:
+    """Judge each Read full or partial, and mark the lines it and each shell command returned."""
     for start, end, total in tally.spans:
         last = sections.last_text_line if sections else total
         if last is None:
@@ -549,27 +603,36 @@ def _place(tally: Tally, sections: Outline | None) -> None:
         tally.counts["full_reads" if start == 1 and end >= last else "partial_reads"] += 1
         if sections:
             tally.lines.update(range(start, min(end, sections.lines) + 1))
+    tally.blind = tally.counts["unplaced_reads"] > 0
+    for shell in tally.shell if sections else ():
+        seen, whole = brain_shell.returned(shell.parts, file, texts, shell.output) if shell else (set[int](), False)
+        tally.lines |= seen
+        tally.blind |= not whole
 
 
-def _file_row(file: str, given: bool, own: Tally, sub: Tally, sections: Outline | str) -> dict[str, Any]:
+def _file_row(file: str, given: bool, own: Tally, sub: Tally, outlines: Mapping[str, Outline | str]) -> dict[str, Any]:
+    """One file's entry. ``outlines`` has every brain file the run named: a command can read two."""
+    sections = outlines[file]
     known = sections if isinstance(sections, Outline) else None
+    texts = {name: o.text for name, o in outlines.items() if isinstance(o, Outline)}
     for tally in (own, sub):
-        _place(tally, known)
+        _place(tally, file, known, texts)
     read, sub_only = own.lines | sub.lines, sub.lines - own.lines
-    blind = any(tally.counts[k] for tally in (own, sub) for k in ("unplaced_reads", "shell_reads"))
-    if known and blind and not read.issuperset(range(1, known.last_text_line + 1)):
-        known, sections = None, UNPLACED  # it saw lines we can't name, so the rest can't be called unread
+    # it saw lines we can't name, so the rest can't be called unread
+    part = known is not None and (own.blind or sub.blind) and not read.issuperset(range(1, known.last_text_line + 1))
     row: dict[str, Any] = {
         "file": file,
         "given": given,
-        "reason": sections if isinstance(sections, str) else None,
+        "reason": UNPLACED if part else sections if isinstance(sections, str) else None,
         "lines": None,
         "lines_read": None,
         "lines_read_by_subagents_only": None,
+        "lines_read_at_least": None,
         "session": {k: own.counts[k] for k in COUNTS},
         "subagents": {k: sub.counts[k] for k in COUNTS},
         "sections": None,
         "other": None,
+        "sections_at_least": None,
     }
     if known is None:
         return row
@@ -580,6 +643,10 @@ def _file_row(file: str, given: bool, own: Tally, sub: Tally, sections: Outline 
         got[1] += n in read
         got[2] += n in sub_only
     other = per.pop(None, [0, 0, 0])
+    if part:
+        found = [[name, *got] for name, got in per.items() if got[1]]
+        row.update(lines=known.lines, lines_read_at_least=len(read), sections_at_least=found)
+        return row
     row.update(
         lines=known.lines,
         lines_read=len(read),
@@ -623,12 +690,14 @@ def measure(
             got.add(use_id, use)
     given = BRAIN_FILES[runner]
     named = {file for use in got.uses.values() for file in use.files}
-    files = []
-    for file in FILES:
-        if file != given and file not in named:
-            continue
-        sections = _outline_of(vault, file, shipped, sha256=brain_sha256 if file == given else None, started=started)
-        files.append(_file_row(file, file == given, got.tally(file, False), got.tally(file, True), sections))
+    outlines = {
+        file: _outline_of(vault, file, shipped, sha256=brain_sha256 if file == given else None, started=started)
+        for file in FILES
+        if file == given or file in named
+    }
+    files = [
+        _file_row(file, file == given, got.tally(file, False), got.tally(file, True), outlines) for file in outlines
+    ]
     return {"attempts": attempts, "subagents_unread": unread, "files": files}
 
 
@@ -699,6 +768,23 @@ def _count(value: object, most: int = MAX_COUNT) -> int:
     return min(value, most) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
+def _clean_sections(raw: list[Any], names: Collection[str]) -> tuple[dict[str, list[Any]], list[tuple[int, int]]]:
+    """A row's sections by name, and the lines and lines read of each under a heading Scout no longer ships (or in a
+    row something else wrote)."""
+    kept: dict[str, list[Any]] = {}
+    unnamed = []
+    for item in raw:
+        if not (isinstance(item, list) and len(item) == 4 and isinstance(item[0], str)):
+            continue
+        lines = _count(item[1])
+        read = _count(item[2], lines)
+        if item[0] in names:
+            kept.setdefault(item[0], [item[0], lines, read, _count(item[3], read)])
+        else:
+            unnamed.append((lines, read))
+    return kept, unnamed
+
+
 def _clean_file(raw: Mapping[str, Any], names: Collection[str]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "file": raw["file"],
@@ -710,29 +796,26 @@ def _clean_file(raw: Mapping[str, Any], names: Collection[str]) -> dict[str, Any
     for key in ("lines", "lines_read", "lines_read_by_subagents_only"):  # each at most the one before
         most = _count(raw.get(key), most)
         out[key] = most if placed else None
+    # Known in part: rows from before shell commands were placed have neither figure.
+    part = out["reason"] == UNPLACED and isinstance(raw.get("sections_at_least"), list)
+    lines = _count(raw.get("lines"))
+    if part:
+        out["lines"] = lines
+    out["lines_read_at_least"] = _count(raw.get("lines_read_at_least"), lines) if part else None
     for who in ("session", "subagents"):
         counts = raw.get(who)
         counts = counts if isinstance(counts, dict) else {}
         out[who] = {k: _count(counts.get(k)) for k in COUNTS}
-    out["sections"] = out["other"] = None
+    out["sections"] = out["other"] = out["sections_at_least"] = None
+    if part:
+        out["sections_at_least"] = list(_clean_sections(raw["sections_at_least"], names)[0].values())
     if placed:
-        kept: dict[str, list[Any]] = {}
         raw_other = raw.get("other")
         raw_other = raw_other if isinstance(raw_other, dict) else {}
         other = {k: _count(raw_other.get(k)) for k in ("sections", "lines", "read")}
-        for item in raw["sections"]:
-            if not (isinstance(item, list) and len(item) == 4 and isinstance(item[0], str)):
-                continue
-            lines = _count(item[1])
-            read = _count(item[2], lines)
-            if item[0] in names:
-                kept.setdefault(item[0], [item[0], lines, read, _count(item[3], read)])
-            else:  # a heading Scout no longer ships, or a row something else wrote
-                other = {
-                    "sections": other["sections"] + 1,
-                    "lines": other["lines"] + lines,
-                    "read": other["read"] + read,
-                }
+        kept, unnamed = _clean_sections(raw["sections"], names)
+        for lines, read in unnamed:
+            other = {"sections": other["sections"] + 1, "lines": other["lines"] + lines, "read": other["read"] + read}
         lines = _count(other["lines"])
         out["sections"] = list(kept.values())
         out["other"] = {"sections": _count(other["sections"]), "lines": lines, "read": _count(other["read"], lines)}
@@ -785,13 +868,16 @@ def clean(row: Mapping[str, Any], names: Collection[str], modes: Collection[str]
     }
 
 
+_SECTION_KEYS = ("sections", "other", "sections_at_least")
+
+
 def for_ledger(vault: Path, *, since: datetime) -> dict[str, dict[str, Any]]:
     """Each run's reads by run id, for ``scoutctl runs --json``: counts and line totals, without the sections."""
     out: dict[str, dict[str, Any]] = {}
     for raw in jsonl_log.since(log_path(vault), since, max_row_bytes=MAX_ROW_BYTES):
         if (row := clean(raw, (), ())) is None:
             continue
-        files = [{k: v for k, v in f.items() if k not in ("sections", "other")} for f in row["files"]]
+        files = [{k: v for k, v in f.items() if k not in _SECTION_KEYS} for f in row["files"]]
         out[row["run_id"]] = {
             "status": row["status"],
             "reason": row["reason"],
@@ -821,17 +907,27 @@ def _file_summary(file: str, runs: Sequence[Mapping[str, Any]]) -> dict[str, Any
     for f in placed:
         for name, lines, read, sub_only in f["sections"]:
             shares.setdefault(name, []).append((lines, read, sub_only))
+    # Runs known in part are among those left out. What they are known to have read is counted apart: that they read
+    # a section is a fact, that they didn't is not.
+    in_part = [f for f in entries if f["sections_at_least"] is not None]
+    more: dict[str, list[int]] = {}
+    for f in in_part:
+        for name, lines, read, _ in f["sections_at_least"]:
+            if read:
+                more.setdefault(name, []).append(lines)
     sections = []
-    for name, got in shares.items():
+    for name in dict.fromkeys((*shares, *more)):
+        got = shares.get(name, [])
         share = _median([read / lines if lines else 0.0 for lines, read, _ in got] + [0.0] * unopened)
         sections.append(
             {
                 "name": name,
-                "lines": round(_median(lines for lines, _, _ in got) or 0),
+                "lines": round(_median([lines for lines, _, _ in got] or more[name]) or 0),
                 "runs": len(got) + unopened,
                 "runs_read": sum(1 for _, read, _ in got if read),
                 "runs_read_by_subagents_only": sum(1 for _, read, sub in got if read and read == sub),
-                "median_share_read": round(share or 0.0, 3),
+                "median_share_read": None if share is None else round(share, 3),
+                "more_runs_read": len(more.get(name, ())),
             }
         )
     totals = {who: {k: sum(f[who][k] for f in entries) for k in COUNTS} for who in ("session", "subagents")}
@@ -842,9 +938,13 @@ def _file_summary(file: str, runs: Sequence[Mapping[str, Any]]) -> dict[str, Any
         "runs": len(runs),
         "runs_opened": touched,
         "runs_left_out": dict(sorted(left_out.items())),
+        "runs_known_in_part": len(in_part),
         "median_lines": round(_median(f["lines"] for f in placed) or 0) if placed else None,
         "median_lines_read": round(_median([f["lines_read"] for f in placed] + [0] * unopened) or 0)
         if placed
+        else None,
+        "median_lines_read_at_least": round(_median(f["lines_read_at_least"] for f in in_part) or 0)
+        if in_part
         else None,
         **totals,
         "sections": sections,
@@ -924,6 +1024,9 @@ def describe(doc: Mapping[str, Any]) -> str:
                 out.append(f"    by subagents: {_counts_text(f['subagents'])}")
             for reason, n in f["runs_left_out"].items():
                 out.append(f"    {count(n, 'run')} left out of the line and section figures: {_LEFT_OUT[reason]}")
+            if part := f["runs_known_in_part"]:
+                least = count(f["median_lines_read_at_least"], "line")
+                out.append(f"    known in part in {part} of them: median at least {least} read")
             if (other := f["other"])["most_lines"]:
                 out.append(
                     f"    in no section Scout ships: median {other['read']} of {other['lines']} lines read, "
@@ -931,7 +1034,9 @@ def describe(doc: Mapping[str, Any]) -> str:
                 )
             if f["given"]:
                 rare = [s for s in f["sections"] if s["runs_read"] * 2 < s["runs"]]
-                out += [f"    {s['runs_read']}/{s['runs']} runs, {s['lines']} lines: {s['name']}" for s in rare]
+                for s in rare:
+                    also = f"and {s['more_runs_read']} of {part} known in part, " if part else ""
+                    out.append(f"    {s['runs_read']}/{s['runs']} runs, {also}{s['lines']} lines: {s['name']}")
         out.append("")
     out.append("Not seen:")
     out += [f"  - {line}" for line in doc["not_seen"]]

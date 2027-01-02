@@ -149,7 +149,8 @@ def test_a_run_shows_the_brain_reads_recorded_under_its_id(tmp_path):
     newest, older = run_ledger.ledger_report(v, now=NOW, home=tmp_path / "home")["runs"]
     assert newest["brain_reads"] is None
     assert older["brain_reads"] == {
-        "status": "ok", "reason": None, "attempts": 1, "subagents_unread": 0, "files": [file],
+        "status": "ok", "reason": None, "attempts": 1, "subagents_unread": 0,
+        "files": [{**file, "lines_read_at_least": None}],
     }  # fmt: skip
 
 

@@ -6,8 +6,12 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import subprocess
 import threading
 import time
+from collections import Counter
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,7 +19,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from scout import brain_reads, cli, jsonl_log
+from scout import brain_reads, brain_shell, cli, jsonl_log
 from scout.scripts.bootstrap import BootstrapConfig, _assemble
 from scout.scripts.phase_assembly import parse_phase_file
 
@@ -177,8 +181,22 @@ class Session:
         text = "\n".join(f"{n}\t{LINES[n - 1]}" for n in range(start, last + 1))
         self.use("Read", {"file_path": file or str(self.brain)}, text, **kw)
 
-    def bash(self, command: str, **kw: Any) -> None:
-        self.use("Bash", {"command": command}, "output", **kw)
+    def bash(self, command: str, output: str = "output", **kw: Any) -> None:
+        self.use("Bash", {"command": command}, output, **kw)
+
+    def run(self, command: str, **kw: Any) -> None:
+        """Run ``command`` in the vault, and put it and what it printed in the transcript as Claude Code does."""
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.home),
+            "LC_ALL": "en_US.UTF-8",
+            "SCOUT_DIR": str(self.vault),
+        }
+        done = subprocess.run(["bash", "-c", command], cwd=self.vault, env=env, capture_output=True, text=True)
+        output = (done.stdout + done.stderr).rstrip()
+        if done.returncode:
+            output = f"Exit code {done.returncode}\n{output}".rstrip()
+        self.bash(command, output or "(Bash completed with no output)", error=done.returncode != 0, **kw)
 
 
 @pytest.fixture()
@@ -425,7 +443,7 @@ def test_other_files_of_the_same_name_are_not_the_brain(session: Session, phases
         # what the words can't settle
         ("awk -F '|' '{print $2}' SKILL.md", 1, 0),
         ("grep -n '|' SKILL.md", 1, 0),
-        ("grep -c ';' SKILL.md", 1, 0),
+        ("grep -c ';' SKILL.md", 0, 1),  # a count: none of the file's text
         ("cat SKILL.md # it's here", 1, 0),
         ("timeout 5 cat SKILL.md", 1, 0),
         ("bash -c 'cat SKILL.md'", 1, 0),
@@ -476,7 +494,7 @@ def test_other_files_of_the_same_name_are_not_the_brain(session: Session, phases
         ("head -n 40 -- SKILL.md", 1, 0),
     ],
 )
-def test_shell_reads_are_counted_apart_and_never_placed(
+def test_shell_reads_are_counted_apart_and_not_placed_when_the_output_shows_no_lines(
     session: Session, phases: Path, command: str, reads: int, mentions: int
 ) -> None:
     session.bash(command)
@@ -499,17 +517,24 @@ def test_a_run_that_read_lines_we_cannot_name_is_not_said_to_have_read_none(
         session.bash("cat SKILL.md", path=session.subagent() if how == "subagent" else None)
     (file,) = _record(session, phases)["files"]
     assert file["reason"] == "unplaced" and file["session"]["partial_reads"] == 1
-    assert file["lines"] is file["lines_read"] is file["sections"] is file["other"] is None
+    assert file["lines_read"] is file["sections"] is file["other"] is None
+    assert (file["lines"], file["lines_read_at_least"]) == (len(LINES), 4)
     (ledger,) = brain_reads.for_ledger(session.vault, since=STARTED)[RUN_ID]["files"]
     assert ledger["lines_read"] is None and ledger["reason"] == "unplaced"
+    assert ledger["lines_read_at_least"] == 4 and "sections_at_least" not in ledger
 
     doc = brain_reads.summary(session.vault, phases=phases)
     (summed,) = doc["modes"][0]["files"]
-    assert (summed["runs_opened"], summed["runs_left_out"], summed["sections"]) == (1, {"unplaced": 1}, [])
+    assert (summed["runs_opened"], summed["runs_left_out"], summed["runs_known_in_part"]) == (1, {"unplaced": 1}, 1)
+    assert summed["median_lines_read"] is None and summed["median_lines_read_at_least"] == 4
+    weekend = next(s for s in summed["sections"] if s["name"] == "core/rules › Weekend Scope")
+    assert (weekend["runs"], weekend["runs_read"], weekend["median_share_read"]) == (0, 0, None)
+    assert weekend["more_runs_read"] == 1 and sum(s["more_runs_read"] for s in summed["sections"]) == 1
     text = brain_reads.describe(doc)
     assert "SKILL.md: opened in 1 of 1, lines read not known" in text
     assert "1 run left out of the line and section figures: read it, or may have, through a shell command" in text
-    assert "0/1" not in text
+    assert "known in part in 1 of them: median at least 4 lines read" in text
+    assert "0/1" not in text and "0/0" not in text
 
 
 def test_a_full_read_settles_every_section_whatever_else_the_run_did(session: Session, phases: Path) -> None:
@@ -517,6 +542,313 @@ def test_a_full_read_settles_every_section_whatever_else_the_run_did(session: Se
     session.bash("cat SKILL.md")
     (file,) = _record(session, phases)["files"]
     assert (file["reason"], file["lines_read"]) == (None, len(LINES)) and file["session"]["shell_reads"] == 1
+
+
+# ----- the lines a shell command returned -------------------------------------------------------------------------
+
+
+def _reads(file: dict[str, Any], phases: Path, key: str = "sections") -> Counter[str]:
+    return Counter({name: read for name, _, read, _ in file[key] if read})
+
+
+def _in_sections(lines: Iterable[int], phases: Path) -> Counter[str]:
+    where = brain_reads.outline(BRAIN, brain_reads.shipped_headings(phases)).where
+    return Counter(name for n in lines if (name := where[n - 1]) is not None)
+
+
+ALL = range(1, len(LINES) + 1)
+
+
+@pytest.mark.parametrize(
+    ("command", "lines"),
+    [
+        ("sed -n '5,8p' SKILL.md", range(5, 9)),
+        ("sed -n 5,8p ./SKILL.md", range(5, 9)),
+        ("sed -n '5p; 14,16p' SKILL.md", [5, 14, 15, 16]),
+        ("sed -n -e 5,6p -e 14p SKILL.md", [5, 6, 14]),
+        ("sed -n '29,$p' SKILL.md", [29, 30, 31]),
+        ("sed -n 25,99p SKILL.md", range(25, 32)),
+        ("sed -n 99,120p SKILL.md", []),
+        ("sed -n 6p SKILL.md", [6]),  # a blank line: nothing to see in the output
+        ("sed 5q SKILL.md", range(1, 6)),
+        ("sed -n '5,8p;8q' SKILL.md", range(5, 9)),
+        ("head -8 SKILL.md", range(1, 9)),
+        ("head -n 8 SKILL.md", range(1, 9)),
+        ("head -n8 -- SKILL.md", range(1, 9)),
+        ("head SKILL.md", range(1, 11)),
+        ("head -n 400 SKILL.md", ALL),
+        ("head -5 < SKILL.md", range(1, 6)),
+        ("tail -3 SKILL.md", [29, 30, 31]),
+        ("tail -n 3 SKILL.md", [29, 30, 31]),
+        ("tail -n +29 SKILL.md", [29, 30, 31]),
+        ("cat SKILL.md", ALL),
+        ("cat SKILL.md 2>/dev/null | head -5", range(1, 6)),
+        ("sed -n 5,20p SKILL.md | tail -4", range(17, 21)),
+        ("sed -n 5,20p SKILL.md | sed -n 2,4p", range(6, 9)),
+        ("sed -n 5,8p SKILL.md | cut -c1-200", range(5, 9)),
+        ("awk 'NR>=5 && NR<=8' SKILL.md", range(5, 9)),
+        ("grep -n Rules SKILL.md", [29]),
+        ("grep -n '^## ' SKILL.md", [5, 11, 14, 22, 27]),
+        ("grep -n '^## ' SKILL.md | head -2", [5, 11]),
+        ("grep -n '^## ' SKILL.md | tail -n 1", [27]),
+        ("grep -n '^## ' SKILL.md | sed -n '2,3p'", [11, 14]),
+        ("grep -n '^## ' SKILL.md | awk -F: '$1>20'", [22, 27]),
+        ("grep -n '^## ' SKILL.md | grep -v Slack", [5, 11, 14, 22]),
+        ("grep -n '^## ' SKILL.md | grep -n Slack", [27]),
+        ("grep -n '^## ' SKILL.md | cut -c1-200", [5, 11, 14, 22, 27]),
+        ("grep -n -A2 Move SKILL.md", [14, 15, 16]),
+        ("grep -nB2 Move SKILL.md", [12, 13, 14]),
+        ("grep -n -C 1 five -- SKILL.md", []),
+        ("grep -n -C 1 'one\\|four' SKILL.md", [6, 7, 8, 19, 20, 21]),
+        ("grep -nE --context=1 'one|four' SKILL.md | head -20", [6, 7, 8, 19, 20, 21]),
+        ("grep -n -i RULE -m 1 SKILL.md", [24]),
+        ("grep -nH Rules SKILL.md", [29]),
+        ("grep -n '^#' SKILL.md notes.md", [1, 5, 11, 14, 18, 22, 27, 29]),
+        ("grep -rn Rules SKILL.md 2>/dev/null", [29]),
+        # several commands in one call
+        ("wc -l SKILL.md && grep -n '^## ' SKILL.md | head -3; echo \"MODE=$MODE\"; date", [5, 11, 14]),
+        ("sed -n 5,6p SKILL.md && sed -n 27,29p SKILL.md", [5, 6, 27, 28, 29]),
+        ("cd knowledge-base; grep -n Rules ../SKILL.md", [29]),
+        ("cd knowledge-base && head -2 note.md\ncd .. && head -2 SKILL.md", [1, 2]),
+        ("mkdir -p x && (true > x/y 2>/dev/null || true); sed -n 5,6p SKILL.md", [5, 6]),
+        ("grep -n zebra SKILL.md | head; grep -n '^#' notes.md", []),
+        ('TZ="$(echo UTC)" date; head -2 SKILL.md  # it\'s the title', [1, 2]),
+        ("python3 - <<'EOF'\nprint('12:it is')\nEOF\ngrep -n Rules SKILL.md", [29]),
+        ("echo '# SKILL.md has'; sed -n 7,8p SKILL.md", [7, 8]),
+        ("sed -n 7,8p \\\n  SKILL.md", [7, 8]),
+        # a command that failed still returned what it printed
+        ("grep -n Rules SKILL.md; ls no-such-file", [29]),
+        ("grep -n zebra SKILL.md", []),
+    ],
+)
+def test_a_command_is_placed_by_the_lines_its_output_shows(
+    session: Session, phases: Path, command: str, lines: Iterable[int]
+) -> None:
+    (session.vault / "notes.md").write_text("# Notes\n\n# SKILL\n", encoding="utf-8")
+    (session.vault / "knowledge-base").mkdir()
+    (session.vault / "knowledge-base" / "note.md").write_text("# SKILL\nnothing\n", encoding="utf-8")
+    session.run(command)
+    (file,) = _record(session, phases)["files"]
+    assert (file["reason"], file["lines_read"]) == (None, len(list(lines)))
+    assert _reads(file, phases) == _in_sections(lines, phases)
+    assert file["session"]["shell_reads"] == 1 and file["lines_read_at_least"] is None
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "lines"),
+    [
+        ("rg -n '^### ' SKILL.md", "29:### Rules", [29]),
+        ("rg -n -i rules SKILL.md notes.md | head -5", "notes.md:2:### Rules\nSKILL.md:31:outbound rules", [31]),
+        ("grep -n Rules SKILL.md", "29:### Rules\n\n", [29]),
+    ],
+)
+def test_output_of_programs_this_machine_may_not_have(
+    session: Session, phases: Path, command: str, output: str, lines: list[int]
+) -> None:
+    session.bash(command, output)
+    (file,) = _record(session, phases)["files"]
+    assert file["lines_read"] == len(lines) and _reads(file, phases) == _in_sections(lines, phases)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "wc -l SKILL.md; head -1 notes.md",
+        "wc -c < SKILL.md; head -1 notes.md",
+        "grep -c Rules SKILL.md",
+        "grep -ci rules SKILL.md notes.md",
+        "grep -l Rules SKILL.md",
+        "grep -q Rules SKILL.md && echo yes",
+        "grep --count Rules SKILL.md",
+        "ls -l SKILL.md | head",
+        "stat SKILL.md | head -3",
+        "shasum -a 256 SKILL.md | cut -c1-12",
+        "cksum SKILL.md | head",
+        "cat SKILL.md | wc -l",
+        "grep -n Rules SKILL.md | wc -l",
+        "sed -n 5,20p SKILL.md | grep -c one",
+        "cat SKILL.md > /dev/null",
+        "grep -n Rules SKILL.md >/dev/null 2>&1 && echo yes",
+        'for w in one two; do grep -o "$w" SKILL.md | wc -l; done',
+        "echo 'SKILL.md is read with cat'",
+        "git add SKILL.md; git commit -q -m 'less SKILL.md' | head",
+    ],
+)
+def test_a_command_that_returns_none_of_the_text_reads_no_lines(session: Session, phases: Path, command: str) -> None:
+    (session.vault / "notes.md").write_text("# Notes\n", encoding="utf-8")
+    session.run(command)
+    (file,) = _record(session, phases)["files"]
+    assert (file["session"]["shell_reads"], file["session"]["shell_mentions"]) == (0, 1)
+    assert (file["reason"], file["lines_read"]) == (None, 0)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # a pipe that reshapes the text
+        "grep -n Rules SKILL.md | awk '{print $2}'",
+        "grep -n '^#' SKILL.md | sed 's/^/x/'",
+        "sed -n 14,16p SKILL.md | tr a-z A-Z",
+        "sed -n 14,16p SKILL.md | sort",
+        "sed -n 14,16p SKILL.md | grep -n Move",
+        # lines the command doesn't number
+        "grep Rules SKILL.md",
+        "grep -on Rules SKILL.md",
+        "sed -n '/Move/,/Slack/p' SKILL.md",
+        "sed 's/a/b/' SKILL.md",
+        "head -c 100 SKILL.md",
+        "cat -n SKILL.md",
+        # a loop, a condition, a variable
+        'for i in 14 16; do sed -n "${i}p" SKILL.md; done',
+        "if true; then sed -n 14,16p SKILL.md; fi",
+        'N=14; sed -n "${N},16p" SKILL.md',
+        'sed -n 14,16p "$SCOUT_DIR/SKILL.md"',
+        "cd $SCOUT_DIR; sed -n 14,16p SKILL.md",
+        # several files, another file of the same name
+        "cat SKILL.md notes.md",
+        "sed -n 1,3p notes.md SKILL.md",
+        "head -3 notes.md SKILL.md",
+        "grep -n Rules old/SKILL.md; grep -n Rules SKILL.md",
+        # a shell in a shell, and quotes that don't close
+        'echo "$(sed -n 14,16p SKILL.md)"',
+        "echo `sed -n 14,16p SKILL.md`",
+        "bash -c 'sed -n 14,16p SKILL.md'",
+        "(sed -n 14,16p SKILL.md) | head -2",
+        "{ sed -n 14,16p SKILL.md; } | head -2",
+        "echo SKILL.md | xargs sed -n 14,16p",
+        "sed -n 14,16p <(cat SKILL.md)",
+        "sed -n 14,16p SKILL.md; echo 'unclosed",
+        # the text went somewhere it can be read from later
+        "cat SKILL.md > copy.md",
+        "sed -n 14,16p SKILL.md | tee copy.md",
+        "cp SKILL.md copy.md; cat copy.md",
+        # no newline before the match, so its number can't be told
+        "printf x; grep -n Rules SKILL.md",
+    ],
+)
+def test_a_command_it_cannot_place_leaves_the_known_lines_as_at_least(
+    session: Session, phases: Path, command: str
+) -> None:
+    (session.vault / "notes.md").write_text("# Notes\n\nx\n", encoding="utf-8")
+    (session.vault / "old").mkdir()
+    (session.vault / "old" / "SKILL.md").write_text(BRAIN, encoding="utf-8")
+    session.read(5, 8)
+    session.run(command)
+    (file,) = _record(session, phases)["files"]
+    assert file["session"]["shell_reads"] == 1
+    assert (file["reason"], file["lines_read"], file["sections"]) == ("unplaced", None, None)
+    assert (file["lines"], file["lines_read_at_least"]) == (len(LINES), 4)
+    assert _reads(file, phases, "sections_at_least") == _in_sections(range(5, 9), phases)
+
+
+def test_reads_and_placed_commands_add_up(session: Session, phases: Path) -> None:
+    session.read(5, 8)
+    session.run("wc -c SKILL.md && grep -n '^#' SKILL.md | head -3")  # 1, 5, 11
+    session.run("sed -n 8,14p SKILL.md", path=session.subagent())
+    (file,) = _record(session, phases)["files"]
+    assert (file["reason"], file["lines_read"], file["lines_read_by_subagents_only"]) == (None, 11, 5)
+    assert file["sections_at_least"] is None
+    session.run("sed -n 24p SKILL.md")
+    session.run("grep Rules SKILL.md")
+    (file,) = _record(session, phases)["files"]
+    assert (file["reason"], file["lines_read"], file["lines_read_at_least"]) == ("unplaced", None, 12)
+
+
+@pytest.mark.parametrize(
+    ("command", "output"),
+    [
+        ("sed -n 14,16p SKILL.md", "## Another Move\n\nthree"),
+        ("sed -n 14,16p SKILL.md", "(Bash completed with no output)"),
+        ("grep -n Rules SKILL.md", "28:### Rules"),
+        ("grep -n Rules SKILL.md", "29:### Rules\n... [12 lines truncated] ..."),
+        ("grep -n Rules SKILL.md; date", "29:### Rules\n... [12 lines truncated] ...\nMon"),
+    ],
+)
+def test_the_output_must_agree_with_the_command(session: Session, phases: Path, command: str, output: str) -> None:
+    session.bash(command, output)
+    (file,) = _record(session, phases)["files"]
+    assert (file["reason"], file["lines_read"]) == ("unplaced", None)
+
+
+def test_a_line_cut_short_is_not_a_line_read(session: Session, phases: Path) -> None:
+    session.run("sed -n 22,25p SKILL.md | cut -c1-11")  # 22 and 24 are longer; 25 is 11 characters
+    session.run("grep -n 'Move\\|four' SKILL.md | cut -c1-9")
+    (file,) = _record(session, phases)["files"]
+    assert (file["reason"], file["lines_read_at_least"]) == ("unplaced", 3)  # 20, 23 and 25
+
+
+def test_a_command_that_was_refused_or_runs_in_the_background(session: Session, phases: Path) -> None:
+    session.bash("sed -n 5,8p SKILL.md", "PreToolUse:Bash hook error: no", error=True)
+    (file,) = _record(session, phases)["files"]
+    assert (file["reason"], file["lines_read"]) == (None, 0) and not any(file["session"].values())
+    given = {"command": "grep -n Rules SKILL.md", "run_in_background": True}
+    session.use("Bash", given, "Command running in background with ID: b1.")
+    assert _record(session, phases)["files"][0]["reason"] == "unplaced"
+
+
+def _saved(session: Session, output: str, shown: int) -> tuple[str, str]:
+    """What Claude Code returns for an output over its limit: where it put it, and the start of it."""
+    path = f"{session.folder}/session-a/tool-results/b7x.txt"
+    head = f"<persisted-output>\nOutput too large (38.1KB). Full output saved to: {path}\n\nPreview (first 2KB):\n"
+    return path, f"{head}{output[:shown]}\n...\n</persisted-output>"
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "in_preview", "lines"),
+    [
+        ("sed -n 5,31p SKILL.md", "\n".join(LINES[4:]), 5, range(5, 32)),
+        ("grep -n '^#' SKILL.md", "1:# SKILL\n5:## Weekend Scope\n14:## Alex's Move\n29:### Rules", 2, [1, 5, 14, 29]),
+    ],
+)
+def test_an_output_too_long_to_show_counts_as_far_as_the_session_saw_it(
+    session: Session, phases: Path, command: str, output: str, in_preview: int, lines: Iterable[int]
+) -> None:
+    shown = len("\n".join(output.split("\n")[:in_preview])) + 2  # cut in the middle of the next line
+    path, result = _saved(session, output, shown)
+    session.bash(command, result)
+    (file,) = _record(session, phases)["files"]
+    assert (file["reason"], file["lines_read_at_least"]) == ("unplaced", in_preview)
+
+    rows = output.split("\n")
+    some = "\n".join(f"{n}\t{row}" for n, row in enumerate(rows[:3], 1))
+    session.use("Read", {"file_path": path, "limit": 3}, some, detail={"file": {"totalLines": len(rows)}})
+    assert _record(session, phases)["files"][0]["reason"] == "unplaced"
+    full = "\n".join(f"{n}\t{row}" for n, row in enumerate(rows, 1))
+    session.use("Read", {"file_path": path}, full, detail={"file": {"totalLines": len(rows)}})
+    (file,) = _record(session, phases)["files"]
+    assert (file["reason"], file["lines_read"]) == (None, len(list(lines)))
+    assert _reads(file, phases) == _in_sections(lines, phases)
+
+
+def test_two_brain_files_in_one_command(session: Session, phases: Path) -> None:
+    """A numbered line that both files have at that number says nothing of which one it came from."""
+    other = session.vault / "RESEARCH.md"
+    other.write_text("# RESEARCH\n\n**BASE_DIR:** `/vault`\n\n## Slack\n", encoding="utf-8")
+    os.utime(other, (STARTED.timestamp() - 60,) * 2)
+    session.run("grep -n '^#' SKILL.md | head -3; grep -n '^#' RESEARCH.md")
+    skill, research = _record(session, phases)["files"]
+    assert (skill["lines_read"], research["file"], research["lines_read"]) == (3, "RESEARCH.md", 2)
+    session.run("grep -n zebra SKILL.md; grep -n BASE RESEARCH.md")
+    skill, research = _record(session, phases)["files"]
+    assert (skill["reason"], skill["lines_read_at_least"]) == ("unplaced", 3)
+    assert (research["reason"], research["lines_read_at_least"]) == ("unplaced", 2)
+
+
+def test_a_command_on_a_brain_that_changed_since_is_counted_only(session: Session, phases: Path) -> None:
+    session.run("sed -n 5,8p SKILL.md")
+    (file,) = _record(session, phases, brain_sha256="0" * 64)["files"]
+    assert file["reason"] == "changed" and file["session"]["shell_reads"] == 1
+    assert file["lines"] is file["lines_read"] is file["lines_read_at_least"] is file["sections_at_least"] is None
+
+
+def test_every_way_a_command_can_end_is_read_without_an_error(session: Session) -> None:
+    """Cut anywhere, a command is placed or it isn't; it never stops the run from being recorded."""
+    vault = brain_reads.Vault.at(session.vault)
+    command = 'wc -l SKILL.md && X="$(a \'b\')" grep -n -A2 "o\\"${X}" SKILL.md 2>&1 | head -n 3 <<E; '
+    command += "(cat \\\na)\nE\n`x` $'a' ;;"
+    for end in range(len(command) + 1):
+        for text in (command[:end], command[end:], shlex.quote(command[:end])):
+            brain_shell.parts(f"{text} SKILL.md", str(session.vault), vault.brain)
 
 
 def test_a_search_of_the_file_counts_as_a_shell_read(session: Session, phases: Path) -> None:
@@ -604,6 +936,91 @@ def test_a_brain_that_is_gone_or_too_big_is_unreadable(
     assert _record(session, phases)["files"][0]["reason"] == "unreadable"
     session.brain.unlink()
     assert _record(session, phases, brain_sha256=sha)["files"][0]["reason"] == "unreadable"
+
+
+# ----- the command alone -------------------------------------------------------------------------------------------
+
+
+def _parts(command: str) -> brain_shell.Parts:
+    def brain(path: str, folder: str) -> str | None:
+        return "SKILL.md" if os.path.join(folder, path) == "/vault/SKILL.md" else None
+
+    return brain_shell.parts(command, "/vault", brain)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # shell syntax it does not follow
+        """echo "${x:-"a"}"; cat SKILL.md""",
+        "echo ${x:-$(cat <<A\nSKILL.md\nA\n)}",
+        'x=$(printf "a\\"b" `pwd` ${y} (cat SKILL.md))',
+        "echo $(echo 'a",
+        "echo $(cat 'SKILL.md'",
+        "x=$(cat SKILL.md",
+        "echo $'a'; cat SKILL.md",
+        "cat <<A\n$(cat SKILL.md)\nA",
+        "cat <<A\nSKILL.md",
+        "cat <<A",
+        'cat <<"\nSKILL.md',
+        "cat SKILL.md \\",
+        'echo "SKILL.md',
+        "cat SKILL.md > ; ls",
+        "f() { cat SKILL.md; }",
+        "cat SKILL.md)",
+        "(cat SKILL.md",
+        "case a in a) cat SKILL.md;; esac",
+        # options it does not know, or that lack their value
+        "grep -n $x SKILL.md",
+        'grep -n "-$x" a SKILL.md',
+        "grep -n a SKILL.md --after-context",
+        "grep -n a SKILL.md -A",
+        "grep -nZ a SKILL.md",
+        "grep -n --null a SKILL.md",
+        "grep -n a --include=SKILL.md -r .",
+        "head -n SKILL.md",
+        "head -n +3 SKILL.md",
+        "sed -n --posix 1,3p SKILL.md",
+        'sed -n "" SKILL.md',
+        "awk '/a/' SKILL.md",
+        # a pipe that changes the lines
+        "grep -n a SKILL.md | cut -d: -f1",
+        "grep -n a SKILL.md | cut -c1-$N",
+        "grep -n a SKILL.md | sort -k2",
+        "grep -n a SKILL.md | grep -n b | grep -n c",
+        "tee SKILL.md <<A\nSKILL.md\nA",
+    ],
+)
+def test_a_command_that_cannot_be_followed_may_print_any_of_the_file(command: str) -> None:
+    got = _parts(command)
+    assert "SKILL.md" in got.unknown and got.sources == ()
+
+
+@pytest.mark.parametrize(
+    ("command", "numbered"),
+    [
+        ("grep -n -- a SKILL.md", True),
+        ("grep -n --max-count=2 a SKILL.md", True),
+        ("grep -n --regexp a SKILL.md", True),
+        ("grep -n a SKILL.md | sort -rn", True),
+        ("sed -n -- 1,2p SKILL.md", False),
+        ("head -n 3 -- SKILL.md", False),
+    ],
+)
+def test_a_command_that_can_be_followed_names_the_file_it_prints(command: str, numbered: bool) -> None:
+    got = _parts(command)
+    assert [(s.file, s.numbered) for s in got.sources] == [("SKILL.md", numbered)] and not got.unknown
+
+
+def test_the_number_of_a_blank_line_counts_only_beside_a_line_it_belongs_to() -> None:
+    texts = {"SKILL.md": ["# A", "", "a rule", ""]}
+    got = _parts("make report; grep -n '' SKILL.md")
+
+    def lines(output: str) -> tuple[set[int], bool]:
+        return brain_shell.returned(got, "SKILL.md", texts, brain_shell.Output(output))
+
+    assert lines("1:# A\n2:\n3:a rule\n4:") == ({1, 2, 3, 4}, True)
+    assert lines("1:# A\n4:") == ({1}, False)  # "4:" can be the report's own
 
 
 # ----- unknown, never a guess -------------------------------------------------------------------------------------
@@ -773,6 +1190,56 @@ def test_forged_figures_are_held_to_what_a_run_can_do(session: Session, phases: 
     assert (ledger["lines"], ledger["lines_read"], ledger["lines_read_by_subagents_only"]) == (9, 9, 9)
 
 
+def test_a_row_recorded_before_the_lower_bound_still_reads(session: Session, phases: Path) -> None:
+    """Rows from before shell commands were placed have neither of the two new keys."""
+    counts = {"full_reads": 0, "partial_reads": 3, "unplaced_reads": 0, "shell_reads": 1, "shell_mentions": 0}
+    old = {"file": "SKILL.md", "given": True, "reason": "unplaced", "lines": None, "lines_read": None}
+    old |= {"lines_read_by_subagents_only": None, "session": counts, "sections": None, "other": None}
+    _write(session.vault, {"run_id": RUN_ID, "mode": "morning-briefing", "status": "ok", "files": [old]})
+    (ledger,) = brain_reads.for_ledger(session.vault, since=STARTED - timedelta(days=9999))[RUN_ID]["files"]
+    assert ledger["reason"] == "unplaced" and ledger["session"] == counts
+    assert ledger["lines"] is ledger["lines_read"] is ledger["lines_read_at_least"] is None
+    doc = brain_reads.summary(session.vault, phases=phases)
+    (file,) = doc["modes"][0]["files"]
+    assert (file["runs_left_out"], file["runs_known_in_part"], file["sections"]) == ({"unplaced": 1}, 0, [])
+    assert file["median_lines_read_at_least"] is None and "known in part in " not in brain_reads.describe(doc)
+
+
+def test_a_forged_lower_bound_is_held_to_the_file(session: Session, phases: Path) -> None:
+    name = "core/rules › Weekend Scope"
+    file = {"file": "SKILL.md", "given": True, "reason": "unplaced", "lines": 9, "lines_read_at_least": 10**400}
+    file |= {"sections_at_least": [[name, 2, 200, 300], ["Secret › text", 5, 2, 0], ["bad"], 7], "lines_read": 5}
+    row = {"run_id": RUN_ID, "mode": "morning-briefing", "status": "ok"}
+    _write(
+        session.vault, {**row, "files": [file]}, {**row, "run_id": "run-0002-x", "files": [{**file, "reason": None}]}
+    )
+    got = brain_reads.for_ledger(session.vault, since=STARTED - timedelta(days=9999))
+    assert [f["files"][0]["lines_read_at_least"] for f in got.values()] == [9, None]
+    assert got[RUN_ID]["files"][0]["lines_read"] is None
+    doc = brain_reads.summary(session.vault, phases=phases)
+    assert "Secret" not in json.dumps(doc)
+    (summed,) = doc["modes"][0]["files"]
+    assert [(s["name"], s["lines"], s["more_runs_read"]) for s in summed["sections"]] == [(name, 2, 1)]
+
+
+def test_the_summary_says_what_runs_known_in_part_also_read(
+    session: Session, phases: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session.read(5, 8)
+    _record(session, phases)
+    session.run("sed -n 27,31p SKILL.md; grep Rules SKILL.md")
+    monkeypatch.setenv("SCOUT_RUN_ID", "run-0002-test")
+    _record(session, phases)
+    doc = brain_reads.summary(session.vault, phases=phases)
+    (file,) = doc["modes"][0]["files"]
+    slack = next(s for s in file["sections"] if s["name"] == "connectors/slack › Slack Outbound")
+    assert (slack["runs"], slack["runs_read"], slack["more_runs_read"]) == (1, 0, 1)
+    assert (file["median_lines_read"], file["median_lines_read_at_least"]) == (4, 9)
+    text = brain_reads.describe(doc)
+    assert "0/1 runs, and 1 of 1 known in part, 2 lines: connectors/slack › Slack Outbound" in text
+    assert "known in part in 1 of them: median at least 9 lines read" in text
+
+
 def test_a_row_too_long_to_be_ours_is_skipped(session: Session, phases: Path) -> None:
     session.read()
     _record(session, phases)
@@ -886,6 +1353,9 @@ def test_the_commands(session: Session, monkeypatch: pytest.MonkeyPatch) -> None
     args += ["--name", NAME, "--started", str(int(STARTED.timestamp()))]
     done = run.invoke(cli.app, [*args, "--brain-sha256", session.sha])
     assert done.exit_code == 0 and done.output == f"brain reads: SKILL.md: 13 of {len(LINES)} lines\n"
+    session.run("grep Rules SKILL.md")
+    part = run.invoke(cli.app, [*args, "--brain-sha256", session.sha])
+    assert part.output == f"brain reads: SKILL.md: at least 13 of {len(LINES)} lines (unplaced)\n"
     changed = run.invoke(cli.app, [*args, "--brain-sha256", "0" * 64])
     assert changed.exit_code == 0 and "SKILL.md: not placed (changed)" in changed.output
     other = run.invoke(cli.app, [*args, "--runtime", "agy"])
