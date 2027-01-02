@@ -66,20 +66,36 @@ class _ScoutGroup(TyperGroup):
 
 
 class _ScoutctlApp(typer.Typer):
-    """The root app, which builds only the command group the command line names.
+    """The root app, which builds only the commands the command line needs.
 
-    Typer builds every command's parser before it reads the arguments, about 50 ms for all of them, and an
-    agent's every ``scoutctl kb`` lookup is a fresh process. Only a call from the command line that starts with a
-    group's name is narrowed, in a copy: this app keeps every command, for whatever else reads it.
+    Typer builds every command's parser before it reads the arguments, most of the time a short command takes, and an
+    agent's every ``scoutctl kb`` lookup is a fresh process. Only a call from the command line is narrowed, in a copy:
+    this app keeps every command, for whatever else reads it. One that starts with a group's or a command's name
+    builds that one, and ``scoutctl --help`` or a bare ``scoutctl`` lists the groups without building what is in them.
     """
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        groups = [g for g in self.registered_groups if g.name is not None and [g.name] == sys.argv[1:2]]
-        if args or kwargs or len(groups) != 1:
+        if args or kwargs:
             return super().__call__(*args, **kwargs)
+        first = sys.argv[1:2]
+        groups = [g for g in self.registered_groups if g.name is not None and [g.name] == first]
+        commands = [c for c in self.registered_commands if c.name is not None and [c.name] == first]
+        if sys.argv[1:] in ([], ["--help"]):
+            groups = [_listed_only(g) for g in self.registered_groups]
+            commands = self.registered_commands
+        elif len(groups) + len(commands) != 1:
+            return super().__call__()
         only = typer.Typer()
-        only.__dict__.update(self.__dict__, registered_groups=groups, registered_commands=[])
+        only.__dict__.update(self.__dict__, registered_groups=groups, registered_commands=commands)
         return only()
+
+
+def _listed_only(group: typer.models.TyperInfo) -> typer.models.TyperInfo:
+    """``group`` without its commands: enough for the line it has in a list of commands."""
+    bare = typer.Typer()
+    if group.typer_instance is not None:
+        bare.__dict__.update(group.typer_instance.__dict__, registered_groups=[], registered_commands=[])
+    return typer.models.TyperInfo(**{**group.__dict__, "typer_instance": bare})
 
 
 app = _ScoutctlApp(
@@ -114,7 +130,7 @@ def _root(
     pass
 
 
-@app.command()
+@app.command("version")
 def version() -> None:
     """Print the engine version."""
     print(__version__)
@@ -9688,7 +9704,7 @@ def config_set_auto_update_cmd(
     typer.echo(f"auto_update: {state} (channel: {payload['channel']}) — {verdict}")
 
 
-@app.command()
+@app.command("tui")
 def tui() -> None:
     """Launch the Textual action-items TUI."""
     try:
