@@ -760,8 +760,11 @@ Run `/scout-status` to see the budget tracking section, or `scoutctl budget show
 **How do I back up Scout, or move it to another computer?**
 `scoutctl backup create` writes the whole Scout folder to one file, checks it, and leaves out keys and sign-ins. `scoutctl backup restore FILE` puts it back in an empty folder, sets up the scheduled jobs and lists what to sign in to again. The steps are in [Back up Scout, or move it to a new computer](https://github.com/Raven-Scout/Scout/blob/main/docs/moving-computers.md).
 
+**How do I pause Scout?**
+Run `scoutctl pause` in a terminal, or `scoutctl pause --until 2027-01-05` (also `12h`, `3d` or `2w`) to have it start again by itself. While it is paused no run starts, by schedule or by hand, and Scout sends no health alerts. A run that has already started finishes. `scoutctl resume` starts the schedule again: a run missed in the last few hours may start within minutes, and older ones are left out. `scoutctl pause --status` says whether it is paused, and so does `scoutctl health`.
+
 **How do I uninstall / start over?**
-See *Manual Reset* at the bottom of [`commands/scout-setup.md`](commands/scout-setup.md): it stops the scheduled jobs (launchd or cron) and deletes `~/Scout`, so copy out anything you want to keep first. If you stored a long-lived sign-in token, run `scoutctl auth clear` before that. Then remove the plugin with `claude plugin uninstall scout@scout-plugin`, and delete what is left: `rm -rf ~/.local/bin/scoutctl ~/.local/state/scout`.
+Run `scoutctl uninstall` in a terminal. It shows what it will remove and asks first (`--dry-run` only shows it). It stops the scheduled jobs, then removes the plugin, the engine, the stored sign-in token and Scout's settings on this computer. It never deletes your Scout folder: every note and its history stay. Run the installer again to come back to the same folder; to start empty, move or rename the folder first. In the Mac app, quit Scout before you uninstall, and drag it to the Trash afterwards.
 
 ## What Scout runs, reads and sends
 

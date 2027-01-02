@@ -40,16 +40,10 @@ The command lists what it left out of your folder. Four things to know:
    Quit the Scout app, then in a terminal:
 
    ```bash
-   # Mac
-   launchctl bootout gui/$UID/com.scout.schedule-tick
-   launchctl bootout gui/$UID/com.scout.heartbeat
-   rm -f ~/Library/LaunchAgents/com.scout.schedule-tick.plist ~/Library/LaunchAgents/com.scout.heartbeat.plist
+   scoutctl pause
    ```
 
-   ```bash
-   # Linux
-   jobs=$(crontab -l) && printf '%s\n' "$jobs" | sed '/# >>> scout-managed >>>/,/# <<< scout-managed <<</d' | crontab -
-   ```
+   The new computer doesn't start paused.
 
 2. **Back up**: `scoutctl backup create`.
 
@@ -80,7 +74,8 @@ The command lists what it left out of your folder. Four things to know:
 7. **On a Mac, get the app** if you use it: [download Scout](https://github.com/Raven-Scout/Scout/releases/latest/download/Scout.dmg)
    and open it. It finds the folder you restored.
 
-Keep the old computer's Scout folder until the new one has done a few runs. Your own limits for runs, and which model
+Keep the old computer's Scout folder until the new one has done a few runs. Then `scoutctl uninstall` there takes Scout
+off that computer. It never deletes the folder. Your own limits for runs, and which model
 providers may read your notes, are not carried over: the list says so when you had set them.
 
 ## If Scout is already on the new computer

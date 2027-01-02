@@ -494,6 +494,14 @@ computer the installer takes that file, sets everything up and lists what to sig
 </details>
 
 <details>
+<summary><b>Can I pause it, or remove it?</b></summary>
+
+Yes, both from a terminal. `scoutctl pause` stops every run until you run `scoutctl resume`, or until a date you give it
+(`scoutctl pause --until 2027-01-05`). `scoutctl uninstall` shows what it will remove, asks, then stops the scheduled jobs
+and takes Scout off your computer. It never deletes your Scout folder: every note stays.
+</details>
+
+<details>
 <summary><b>Do I need Obsidian?</b></summary>
 
 No. The knowledge base is plain Markdown with `[[wikilinks]]`. Obsidian gives you a graph view, but any editor works.
