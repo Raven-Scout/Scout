@@ -5215,26 +5215,14 @@ def _register_connectors() -> None:
             help="Exit 1 if on-disk differs from would-write; print unified diff.",
         ),
         also_write_app_fixture: bool = typer.Option(
-            True,
+            False,
             "--also-write-app-fixture/--no-also-write-app-fixture",
-            help=(
-                "Also write the scout-app bundled fixture at "
-                "~/scout-app/ScoutTests/Fixtures/connectors.snapshot.json. "
-                "Best-effort: silently skipped (with a warning) if the path "
-                "doesn't exist on this machine. Default: enabled."
-            ),
+            hidden=True,
+            help="Does nothing; accepted so existing scripts keep working.",
         ),
     ) -> None:
-        """Write or verify connectors.snapshot.json (consumed by scout-app).
-
-        Default behavior writes BOTH the canonical snapshot in scout-plugin
-        AND the scout-app bundled fixture, so a single invocation keeps both
-        repos in sync after a connectors.yaml edit. Pass
-        --no-also-write-app-fixture on a build agent that doesn't have
-        scout-app checked out.
-        """
+        """Write or verify connectors.snapshot.json (consumed by scout-app)."""
         from scout.scripts.connectors_snapshot import (
-            app_fixture_snapshot_path,
             canonical_snapshot_path,
             check_snapshot,
             write_snapshot,
@@ -5256,23 +5244,6 @@ def _register_connectors() -> None:
 
         write_snapshot(resolved_target)
         typer.echo(f"Wrote: {resolved_target}")
-
-        # Best-effort dual-write so a single invocation keeps both repos in sync.
-        if also_write_app_fixture:
-            app_fixture = app_fixture_snapshot_path()
-            if app_fixture == resolved_target:
-                # Operator pointed --target at the app fixture; primary write covered it.
-                pass
-            elif app_fixture.parent.is_dir():
-                write_snapshot(app_fixture)
-                typer.echo(f"Wrote: {app_fixture}")
-            else:
-                typer.echo(
-                    f"warning: skipped scout-app fixture write — {app_fixture.parent} "
-                    "is not a directory on this machine. Pass --no-also-write-app-fixture "
-                    "to silence.",
-                    err=True,
-                )
 
     custom_app = typer.Typer(help="Custom connectors: any tool Scout should read (connectors.custom.yaml).")
     connectors_app.add_typer(custom_app, name="custom")
@@ -5875,26 +5846,14 @@ def _register_schedule() -> None:
             help="Exit 1 if on-disk differs from would-write; print unified diff.",
         ),
         also_write_app_fixture: bool = typer.Option(
-            True,
+            False,
             "--also-write-app-fixture/--no-also-write-app-fixture",
-            help=(
-                "Also write the scout-app bundled fixture at "
-                "~/scout-app/ScoutTests/Fixtures/schedule.snapshot.json. "
-                "Best-effort: silently skipped (with a warning) if the path "
-                "doesn't exist on this machine. Default: enabled."
-            ),
+            hidden=True,
+            help="Does nothing; accepted so existing scripts keep working.",
         ),
     ) -> None:
-        """Write or verify schedule.snapshot.json (consumed by scout-app).
-
-        Default behavior writes BOTH the canonical snapshot in scout-plugin
-        AND the scout-app bundled fixture, so a single invocation keeps both
-        repos in sync after a schedule.yaml edit. Pass
-        --no-also-write-app-fixture on a build agent that doesn't have
-        scout-app checked out.
-        """
+        """Write or verify schedule.snapshot.json (consumed by scout-app)."""
         from scout.scripts.schedule_snapshot import (
-            app_fixture_snapshot_path,
             canonical_snapshot_path,
             check_snapshot,
             write_snapshot,
@@ -5916,23 +5875,6 @@ def _register_schedule() -> None:
 
         write_snapshot(resolved_target)
         typer.echo(f"Wrote: {resolved_target}")
-
-        # Best-effort dual-write so a single invocation keeps both repos in sync.
-        if also_write_app_fixture:
-            app_fixture = app_fixture_snapshot_path()
-            if app_fixture == resolved_target:
-                # Operator pointed --target at the app fixture; primary write covered it.
-                pass
-            elif app_fixture.parent.is_dir():
-                write_snapshot(app_fixture)
-                typer.echo(f"Wrote: {app_fixture}")
-            else:
-                typer.echo(
-                    f"warning: skipped scout-app fixture write — {app_fixture.parent} "
-                    "is not a directory on this machine. Pass --no-also-write-app-fixture "
-                    "to silence.",
-                    err=True,
-                )
 
     @schedule_app.command("install-heartbeat-plist")
     def cli_schedule_install_heartbeat_plist(

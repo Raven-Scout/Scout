@@ -72,11 +72,9 @@ first.** The two have different languages, test runners, and release flows.
   under `apps/*/` is a byte copy of it. To change one, from `plugin/engine`:
   edit `scout/connectors.yaml` (or `scout/defaults/schedule.yaml`), regenerate
   the canonical file with
-  `.venv/bin/python -m scout.scripts.connectors_snapshot --no-also-write-app-fixture`
+  `.venv/bin/python -m scout.scripts.connectors_snapshot`
   (or `schedule_snapshot`), then from the repo root `cp` it over every client
-  copy `contract.yml` checks. **Always pass
-  `--no-also-write-app-fixture`** — the default also writes into a sibling
-  `~/scout-app` checkout outside this repo, and never into `apps/`.
+  copy `contract.yml` checks.
   `contract.yml` fails the build if a copy drifts. See
   `docs/superpowers/specs/2026-09-03-monorepo-consolidation-design.md` §7.
 - **Contract fixtures have ONE copy: `plugin/engine/tests/fixtures/contract/`.**

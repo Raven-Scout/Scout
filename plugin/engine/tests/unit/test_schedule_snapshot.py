@@ -245,19 +245,6 @@ def test_canonical_snapshot_path_points_at_engine_scout():
     assert parts[-3:] == ("engine", "scout", "schedule.snapshot.json")
 
 
-def test_app_fixture_snapshot_path_points_at_scout_app():
-    """The scout-app fixture path lives at
-    ~/scout-app/ScoutTests/Fixtures/schedule.snapshot.json."""
-    fixture = snap.app_fixture_snapshot_path()
-    parts = fixture.parts
-    assert parts[-4:] == (
-        "scout-app",
-        "ScoutTests",
-        "Fixtures",
-        "schedule.snapshot.json",
-    )
-
-
 def test_main_default_target_is_canonical_snapshot_path(tmp_path, monkeypatch):
     """When --target is omitted, main() writes the canonical snapshot path.
 
@@ -270,66 +257,3 @@ def test_main_default_target_is_canonical_snapshot_path(tmp_path, monkeypatch):
     rc = snap.main(["--no-also-write-app-fixture"])
     assert rc == 0
     assert fake_canonical.exists()
-
-
-def test_main_dual_writes_when_app_fixture_dir_exists(tmp_path, monkeypatch):
-    """Default behavior: writing to --target ALSO writes to the scout-app
-    bundled fixture (best-effort) so a single invocation keeps both repos
-    in sync."""
-    fake_app_fixture = tmp_path / "scout-app" / "ScoutTests" / "Fixtures" / "schedule.snapshot.json"
-    fake_app_fixture.parent.mkdir(parents=True)
-    monkeypatch.setattr(snap, "app_fixture_snapshot_path", lambda: fake_app_fixture)
-
-    primary = tmp_path / "primary.json"
-    rc = snap.main(["--target", str(primary)])
-    assert rc == 0
-    assert primary.exists()
-    assert fake_app_fixture.exists()
-    # Both files should have identical content (same builder, same SHA).
-    assert primary.read_text(encoding="utf-8") == fake_app_fixture.read_text(encoding="utf-8")
-
-
-def test_main_skips_app_fixture_with_warning_when_dir_missing(tmp_path, monkeypatch, capsys):
-    """If the scout-app fixture parent doesn't exist, the dual-write is
-    skipped with a stderr warning rather than failing."""
-    bogus = tmp_path / "nonexistent-scout-app" / "Fixtures" / "schedule.snapshot.json"
-    monkeypatch.setattr(snap, "app_fixture_snapshot_path", lambda: bogus)
-
-    primary = tmp_path / "primary.json"
-    rc = snap.main(["--target", str(primary)])
-    assert rc == 0
-    assert primary.exists()
-    assert not bogus.exists()
-    captured = capsys.readouterr()
-    assert "skipped scout-app fixture write" in captured.err
-    assert "--no-also-write-app-fixture" in captured.err
-
-
-def test_main_no_also_write_app_fixture_skips_dual_write(tmp_path, monkeypatch):
-    """`--no-also-write-app-fixture` disables the secondary write entirely,
-    even when the path is viable."""
-    fake_app_fixture = tmp_path / "scout-app" / "ScoutTests" / "Fixtures" / "schedule.snapshot.json"
-    fake_app_fixture.parent.mkdir(parents=True)
-    monkeypatch.setattr(snap, "app_fixture_snapshot_path", lambda: fake_app_fixture)
-
-    primary = tmp_path / "primary.json"
-    rc = snap.main(["--target", str(primary), "--no-also-write-app-fixture"])
-    assert rc == 0
-    assert primary.exists()
-    assert not fake_app_fixture.exists()
-
-
-def test_main_dual_write_no_op_when_target_equals_app_fixture(tmp_path, monkeypatch, capsys):
-    """If the operator passes --target pointing at the app fixture itself,
-    the primary write covers it — no double-write, no warning."""
-    fake_app_fixture = tmp_path / "scout-app" / "ScoutTests" / "Fixtures" / "schedule.snapshot.json"
-    fake_app_fixture.parent.mkdir(parents=True)
-    monkeypatch.setattr(snap, "app_fixture_snapshot_path", lambda: fake_app_fixture)
-
-    rc = snap.main(["--target", str(fake_app_fixture)])
-    assert rc == 0
-    assert fake_app_fixture.exists()
-    captured = capsys.readouterr()
-    # Exactly one "Wrote:" line (the primary), no second one for the app fixture.
-    assert captured.out.count("Wrote:") == 1
-    assert "skipped" not in captured.err

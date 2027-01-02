@@ -197,11 +197,19 @@ def test_connectors_reload_reports_success() -> None:
 # ---------------------------------------------------------------------------
 # connectors / schedule snapshot
 #
-# Both commands share one shape: --check compares, no --check writes, and the
-# best-effort scout-app dual-write warns rather than failing when that repo
-# isn't checked out. HOME is a tmp dir here (conftest), so the app fixture path
-# never exists — which is exactly the warn branch.
+# Both commands share one shape: --check compares, no --check writes.
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("group", ["connectors", "schedule"])
+@pytest.mark.parametrize("extra", [[], ["--also-write-app-fixture"], ["--no-also-write-app-fixture"]])
+def test_snapshot_writes_only_the_target(group: str, extra: list[str], tmp_path: Path) -> None:
+    """The old app-fixture options are still accepted and change nothing."""
+    target = tmp_path / f"{group}.snapshot.json"
+    result = runner.invoke(cli.app, [group, "snapshot", "--target", str(target), *extra])
+    assert result.exit_code == 0, result.output
+    assert result.output.count("Wrote:") == 1
+    assert "warning" not in result.output
 
 
 @pytest.mark.parametrize("group", ["connectors", "schedule"])
@@ -227,48 +235,6 @@ def test_snapshot_check_detects_drift(group: str, tmp_path: Path) -> None:
     result = runner.invoke(cli.app, [group, "snapshot", "--target", str(target), "--check"])
     assert result.exit_code == 1
     assert "Drift detected" in result.output
-
-
-@pytest.mark.parametrize("group", ["connectors", "schedule"])
-def test_snapshot_warns_when_app_fixture_repo_is_absent(group: str, tmp_path: Path) -> None:
-    """Default is a dual-write; on a machine without ~/scout-app checked out it
-    must warn and still exit 0 — a build agent has no second repo."""
-    target = tmp_path / f"{group}.snapshot.json"
-    result = runner.invoke(cli.app, [group, "snapshot", "--target", str(target)])
-    assert result.exit_code == 0, result.output
-    assert "skipped scout-app fixture write" in result.output
-
-
-@pytest.mark.parametrize("group", ["connectors", "schedule"])
-def test_snapshot_target_pointed_at_app_fixture_writes_once(
-    group: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """--target == the app fixture path must not double-write (nor warn)."""
-    target = tmp_path / "fixture.snapshot.json"
-    module = "scout.scripts.connectors_snapshot" if group == "connectors" else "scout.scripts.schedule_snapshot"
-    monkeypatch.setattr(f"{module}.app_fixture_snapshot_path", lambda: target)
-
-    result = runner.invoke(cli.app, [group, "snapshot", "--target", str(target)])
-    assert result.exit_code == 0, result.output
-    assert result.stdout.count("Wrote:") == 1
-    assert "skipped scout-app fixture write" not in result.output
-
-
-@pytest.mark.parametrize("group", ["connectors", "schedule"])
-def test_snapshot_dual_writes_when_app_fixture_dir_exists(
-    group: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    fixture_dir = tmp_path / "scout-app" / "ScoutTests" / "Fixtures"
-    fixture_dir.mkdir(parents=True)
-    fixture = fixture_dir / "snapshot.json"
-    module = "scout.scripts.connectors_snapshot" if group == "connectors" else "scout.scripts.schedule_snapshot"
-    monkeypatch.setattr(f"{module}.app_fixture_snapshot_path", lambda: fixture)
-
-    target = tmp_path / "canonical.json"
-    result = runner.invoke(cli.app, [group, "snapshot", "--target", str(target)])
-    assert result.exit_code == 0, result.output
-    assert fixture.exists()
-    assert result.stdout.count("Wrote:") == 2
 
 
 # ---------------------------------------------------------------------------
