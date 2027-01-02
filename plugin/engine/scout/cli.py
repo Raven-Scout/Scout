@@ -8009,6 +8009,22 @@ def _register_auth_refresh_login() -> None:
         typer.echo(_json.dumps(result.to_dict()) if json_out else _rlr.describe(result))
         raise typer.Exit(code=result.exit_code)
 
+    @auth_app.command("keep-login", hidden=True)
+    def cli_auth_keep_login(
+        parent: int = typer.Option(..., "--parent", min=2, help="Stop when this process (the wrapper) is gone."),
+        claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI. Default: auto-detect."),
+        every: float = typer.Option(180.0, "--every", min=0.1, help="Seconds between two checks."),
+    ) -> None:
+        """Keep your login fresh while a sandboxed run is going, without a model call (#893).
+
+        claude-with-retry.sh starts it outside the write sandbox and stops it when the run ends
+        (SCOUT_PRERUN_REFRESH=0 turns it off). It prints a line only when a check fails.
+        """
+        from scout import claude_sign_in as _si
+        from scout import run_login_keep as _keep
+
+        _keep.keep_login(claude_bin=_si.claude_bin_or_default(claude_bin), parent=parent, every=every)
+
 
 _register_auth_refresh_login()
 
