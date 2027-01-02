@@ -23,6 +23,7 @@ from pathlib import Path
 
 import yaml
 
+from scout import jsonl_log
 from scout.config import config_load_problem
 from scout.config_text import read_config_text
 from scout.doctor_triage import TriageEntry, WarningMeta
@@ -1573,27 +1574,28 @@ def privacy_audit_counts(vault: Path, *, now: datetime) -> tuple[int, int]:
     if cutoff.tzinfo is None:
         cutoff = cutoff.replace(tzinfo=UTC)
     blocked = unchecked = 0
-    try:
-        with log.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:  # streamed: the log only grows
-                # Cheap pre-filter on the sorted-key rows: nothing to count → skip unparsed.
-                if '"blocked": true' not in line and '"paths_denied": 0,' in line and UNCHECKED_EVENT not in line:
-                    continue
-                try:
-                    row = json.loads(line)
-                    ts = datetime.fromisoformat(row["ts"])
-                    hit = row.get("blocked") is True or int(row.get("paths_denied") or 0) > 0
-                    gap = row.get("event") == UNCHECKED_EVENT
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    continue
-                if ts.tzinfo is None:
-                    ts = ts.replace(tzinfo=UTC)
-                if ts < cutoff:
-                    continue
-                blocked += hit
-                unchecked += gap
-    except OSError:
-        return 0, 0
+    for part in (jsonl_log.rotated(log), log):  # the copy moved aside at the cap can hold some of the week
+        try:
+            with part.open(encoding="utf-8", errors="replace") as fh:
+                for line in fh:  # streamed: up to twice the log's cap
+                    # Cheap pre-filter on the sorted-key rows: nothing to count → skip unparsed.
+                    if '"blocked": true' not in line and '"paths_denied": 0,' in line and UNCHECKED_EVENT not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                        ts = datetime.fromisoformat(row["ts"])
+                        hit = row.get("blocked") is True or int(row.get("paths_denied") or 0) > 0
+                        gap = row.get("event") == UNCHECKED_EVENT
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        continue
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=UTC)
+                    if ts < cutoff:
+                        continue
+                    blocked += hit
+                    unchecked += gap
+        except OSError:
+            continue
     return blocked, unchecked
 
 

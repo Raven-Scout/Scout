@@ -18,7 +18,7 @@ Before doing anything else, read the caches that the runner script generated bef
 
 | Cache file | What's in it | Replaces |
 |---|---|---|
-| `.scout-cache/kb-filter.md` | Per-file staleness: which KB files are stale, fresh, or undated, with ages | Reading every KB file's `last_verified:` / `last_updated:` frontmatter |
+| `.scout-cache/kb-filter.md` | Per-file staleness: which KB files are stale, fresh, or undated, with ages. Long lists are cut to what matters most, and a line says how many more per folder; dated source notes are only counted | Reading every KB file's `last_verified:` / `last_updated:` frontmatter |
 | `.scout-cache/vault-freshness.md` | The same files ranked by their last git commit against their freshness budget, plus files whose claimed "Last verified" date disagrees with git | Walking the vault's history per file to see what actually changed |
 | `.scout-cache/session-context.json` | Recent vault commits (labelled rows, as `scripts/scoutctl kb delta` prints them), open PRs, PR review requests, KB file dates, open personal tasks (each labelled), each active project's knowledge/ notes with `as_of` (`project_knowledge`), leave states and manager relations (`people_context`), the Lab's threads (`lab`), `fact_check_targets` | Running `scripts/scoutctl kb delta`, `gh search prs`, `scripts/scoutctl kb query` |
 | `.scout-cache/cc-sessions.md` | Non-{{INSTANCE_NAME}} Claude Code sessions from the last 24h: project paths, first prompts, files touched | Manually discovering + parsing `~/.claude/projects/*/**.jsonl` |

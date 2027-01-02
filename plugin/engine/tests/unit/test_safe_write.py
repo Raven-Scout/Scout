@@ -616,6 +616,7 @@ REVIEWED: dict[str, str] = {
     # The capped append-only logs (run-events.jsonl, engine-errors.jsonl, #941): O_APPEND | O_NOFOLLOW |
     # O_NONBLOCK, and a fd that isn't a regular file with one link is closed, the name unlinked and made O_EXCL.
     "scout/jsonl_log.py::_open::os.open": "O_NOFOLLOW | O_NONBLOCK, link or non-file replaced, O_EXCL recreate",
+    "scout/jsonl_log.py::rotate_if_full::os.open": "O_NOFOLLOW | O_NONBLOCK, no O_CREAT: only locked and renamed",
     "scout/safe_write.py::open_read::os.open": "O_RDONLY | O_NONBLOCK (O_NOFOLLOW unless asked): a read, never a write",
     "scout/scripts/changelog.py::assemble_changelogs::write_text": _RELEASE,
     "scout/scripts/connectors_snapshot.py::write_snapshot::write_text": _RELEASE,

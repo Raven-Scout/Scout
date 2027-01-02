@@ -36,7 +36,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, TextIO
 
-from scout import paths, plural, safe_write
+from scout import jsonl_log, paths, plural, safe_write
 from scout.action_items.context_notes import context_note_rel
 from scout.ids import leading_prefix_pattern
 from scout.kb.agent_git import FOLDER as RESEARCH_FOLDER
@@ -879,6 +879,9 @@ def format_findings(result: LintResult, cfg: LintConfig | None) -> str:
     return "\n".join(lines)
 
 
+MAX_LOG_BYTES = 8 * 1024 * 1024  # kb-lint.jsonl then moves to kb-lint.1.jsonl, replacing the copy there
+
+
 def _append_jsonl(path: Path, rows: list[dict[str, object]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with safe_write.open_append(path) as f:
@@ -1069,6 +1072,7 @@ def run_hook(
     try:
         logs = paths.logs_dir(main_root(repo))
         # lint_mode is the finding's own path mode; enforced, whether it refused the commit.
+        jsonl_log.rotate_if_full(logs / "kb-lint.jsonl", max_bytes=MAX_LOG_BYTES)
         _append_jsonl(
             logs / "kb-lint.jsonl",
             [
