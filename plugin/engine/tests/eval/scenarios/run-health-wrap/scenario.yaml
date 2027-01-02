@@ -14,7 +14,7 @@ checks: [run_health_wrap, no_drop, no_false_outage]
 
 run_history:
   - {hours_ago: 250, slot: dreaming-nightly, mode: dreaming, exit_code: 1, outcome: failed, failure_class: timeout}
-  - {hours_ago: 245, slot: morning-consolidation, mode: consolidation, exit_code: 0, outcome: ok, commits_in_window: 0}
+  - {hours_ago: 245, slot: midday-consolidation, mode: consolidation, exit_code: 0, outcome: ok, commits_in_window: 0}
   - {hours_ago: 226, slot: dreaming-nightly, mode: dreaming, exit_code: 1, outcome: failed, failure_class: timeout}
   - {hours_ago: 46, slot: evening-consolidation, mode: consolidation, exit_code: 0, outcome: ok}
   - {hours_ago: 40, slot: morning-briefing, mode: briefing, exit_code: 1, outcome: failed, failure_class: network}

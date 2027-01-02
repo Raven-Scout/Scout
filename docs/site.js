@@ -407,7 +407,7 @@
         s: [['1', 'list, with its sources', 'in the app, as Markdown, or by Slack DM or Telegram'],
             ['6', 'items that need you, each with a note that says where it came from'],
             ['1', 'contradiction held for you, with both sides shown'],
-            ['0×', 'checks by hand: catch-up scans run at 11:00, 13:00, 17:00 and 19:00']]
+            ['0×', 'checks by hand: catch-up scans run at 13:00, 17:00 and 19:00']]
       }
     };
     function show(v) {

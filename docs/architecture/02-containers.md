@@ -134,7 +134,7 @@ owner's edited copy instead of overwriting it. The merge rules are in
 | Session | Runner | Brain file | Reads | Writes |
 |---|---|---|---|---|
 | Morning / weekend briefing | `run-scout.sh` | `SKILL.md` | inbox, meetings, KB, `.scout-cache`, all connectors | `action-items/action-items-YYYY-MM-DD.md`, meeting prep, KB, review queue; commit `briefing [HH:MM]:` |
-| Consolidation (up to 4 per weekday) | `run-scout.sh` | `SKILL.md` | same, delta-scoped since the last run | updates the day's action items, KB, meeting synthesis; commit `consolidation [HH:MM]:` |
+| Consolidation (up to 3 per weekday) | `run-scout.sh` | `SKILL.md` | same, delta-scoped since the last run | updates the day's action items, KB, meeting synthesis; commit `consolidation [HH:MM]:` |
 | Dreaming (evening, nightly, weekend morning) | `run-dreaming.sh` | `DREAMING.md` | Slack DM reactions and replies, mistake audit, proposals, wishlist, inline comment markers | mistake audit, proposals, direct brain-file edits, comment triage, digest; commit `dreaming [HH:MM]:` |
 | Research (weekday afternoon, or heartbeat) | `run-research.sh` | `RESEARCH.md` | `knowledge-base/research-queue/*.md`, entity files, web, gh, Linear | entity files, relationships, research run log; commit `research [HH:MM]:` |
 | Work (interactive) | none | none, `commands/scout-work.md` | today's action items, live connector state | checkbox flips, per-item commits `work [HH:MM]:` |

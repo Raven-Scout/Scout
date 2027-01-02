@@ -62,15 +62,6 @@ slots:
     on_miss: fire
     cooldown_minutes: 60
 
-  morning-consolidation:
-    type: consolidation
-    runner: run-scout.sh
-    fires_at_local: "11:00"
-    weekdays: [Mon, Tue, Wed, Thu, Fri]
-    missed_window_hours: 2
-    on_miss: collapse
-    cooldown_minutes: 90
-
   midday-consolidation:
     type: consolidation
     runner: run-scout.sh

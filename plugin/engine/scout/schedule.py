@@ -57,6 +57,8 @@ ONE_OFF_RUNS: dict[str, OneOffRun] = {
 }
 # A slot with one of these keys would make its own runs and the one-offs one run: refused when the schedule loads.
 RESERVED_SLOT_KEYS: frozenset[str] = frozenset(run.mode for run in ONE_OFF_RUNS.values())
+# Slots an earlier default schedule had. A vault seeded from it keeps them, and past runs carry their names.
+RETIRED_DEFAULT_SLOTS: frozenset[str] = frozenset({"morning-consolidation"})
 
 
 def check_runner(runner: object, where: str) -> str:
