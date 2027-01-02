@@ -32,6 +32,12 @@ struct KBEditorView: View {
     var privacy: KBPrivacyLabelService? = nil
     /// What Scout wrote lately, for the trust line's last change (nil: none).
     var changes: KBChangesService? = nil
+    /// The Lab threads that rest on this note, as `lab uses` gives them.
+    var labUses: [LabUse] = []
+    /// Opens one of those threads (nil: no "Used in the Lab" line).
+    var onOpenLabThread: ((String) -> Void)? = nil
+    /// False while another page is open over the note (`LabReadingPane`).
+    var isShown: Bool = true
 
     @EnvironmentObject private var vaultUndo: VaultUndoController
     @Environment(\.undoManager) private var undoManager
@@ -43,7 +49,7 @@ struct KBEditorView: View {
     struct Access: Equatable {
         /// Comments, in-place fixes and ticked tasks, each saved at once.
         let canEdit: Bool
-        /// The "Lab pages are changed from the Lab tab" notice.
+        /// The "Lab pages are read-only" notice (`KBLabPages.notice`).
         let showsLabNotice: Bool
 
         /// `isLabPage`: `KnowledgeBaseService.isLabPage`, the writer's own test.
@@ -218,6 +224,8 @@ struct KBEditorView: View {
         // Leaving the note finishes an edit still open: it is saved, as a
         // finished one is. There are no drafts to come back to.
         .onDisappear { save() }
+        // So does covering it; the edit stays open for the way back.
+        .onChange(of: isShown) { _, shown in if !shown { save() } }
         // Service reparses on FSEvents; re-check whether our open file moved
         // out from under us.
         .onReceive(service.objectWillChange) { _ in
@@ -453,14 +461,16 @@ struct KBEditorView: View {
                          lastChange: lastChange, now: Date())
     }
 
-    /// The trust line, then the comments to Scout still in the note.
+    /// The trust line, the Lab threads that use the note, then the comments to Scout still in it.
     @ViewBuilder
     private var trust: some View {
         let line = trustLine
         let comments = KBTrustLine.openComments(in: draft)
-        if !line.isEmpty || !comments.isEmpty {
+        let openThread = labUses.isEmpty ? nil : onOpenLabThread
+        if !line.isEmpty || openThread != nil || !comments.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 if !line.isEmpty { Self.trustLineView(line) }
+                if let openThread { Self.labUsesView(labUses, open: openThread) }
                 if !comments.isEmpty { Self.commentsView(comments) }
             }
         }
@@ -485,6 +495,21 @@ struct KBEditorView: View {
         }
         .font(DS.font(.caption)).foregroundStyle(DS.Ink.p3)
         .accessibilityElement(children: .combine)
+    }
+
+    /// "Used in the Lab:" and the threads that rest on the note.
+    static func labUsesView(_ uses: [LabUse], open: @escaping (String) -> Void) -> some View {
+        FlowLayout(spacing: 8, lineSpacing: 4) {
+            Text(LabListCopy.usedInTheLab)
+                .font(DS.font(.caption))
+                .foregroundStyle(DS.Ink.p3)
+            ForEach(uses, id: \.slug) { use in
+                let title = PlainText.strippingInlineMarkdown(use.title)
+                Button(title) { open(use.slug) }
+                    .buttonStyle(.ds(.link, size: .small))
+                    .accessibilityLabel("Open \(title)")
+            }
+        }
     }
 
     /// The comments to Scout still in the note: at most five, then a count.
@@ -685,9 +710,12 @@ struct KBEditorView: View {
     }
 
     private func save() {
-        guard access.canEdit, isDirty, !isUnreadable else { return }
-        // One save at a time; what was finished meanwhile is saved after it.
+        guard access.canEdit, !isUnreadable else { return }
+        // One save at a time; what was finished meanwhile is saved after it. Asked before
+        // `isDirty`: text put back as it was differs from what is being written, not from
+        // `originalText`.
         guard !isSaving else { saveWanted = true; return }
+        guard isDirty else { return }
         performSave(baseline: baselineContents)
     }
 
@@ -710,10 +738,7 @@ struct KBEditorView: View {
                 await MainActor.run {
                     markSaved(contents)
                     registerUndo(change)
-                    if saveWanted {
-                        saveWanted = false
-                        save()
-                    }
+                    saveIfWanted()
                 }
             } catch KBWriterError.conflict {
                 await MainActor.run { isSaving = false; saveWanted = false; showConflict = true }
@@ -721,16 +746,24 @@ struct KBEditorView: View {
                 await MainActor.run {
                     // A commit failure means the file itself was written —
                     // reflect the saved state, then surface the git problem.
+                    errorMessage = WriteProblem.from(error, action: "change the note").message
                     if case KBWriterError.commitFailed = error {
                         markSaved(contents)
+                        saveIfWanted()
                     } else {
                         isSaving = false
+                        saveWanted = false
                     }
-                    saveWanted = false
-                    errorMessage = WriteProblem.from(error, action: "change the note").message
                 }
             }
         }
+    }
+
+    /// Runs the save asked for while the last one was being written.
+    private func saveIfWanted() {
+        guard saveWanted else { return }
+        saveWanted = false
+        save()
     }
 
     private func registerUndo(_ change: VaultChange?) {
@@ -793,7 +826,11 @@ struct KBSourceEditor: NSViewRepresentable {
         context.coordinator.text = $text
         guard let tv = scroll.documentView as? NSTextView else { return }
         find?.textView = tv
-        if tv.isEditable != editable { tv.isEditable = editable }
+        // Covered by another page in the Lab, it has no keys and Tab passes it by.
+        let enabled = context.environment.isEnabled
+        if !enabled { tv.window?.releaseKeys(from: tv) }
+        if tv.isEditable != (editable && enabled) { tv.isEditable = editable && enabled }
+        if tv.isSelectable != enabled { tv.isSelectable = enabled }
         context.coordinator.applyStyle(to: tv)
         if tv.string != text {
             let sel = tv.selectedRange()

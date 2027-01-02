@@ -195,12 +195,21 @@ struct MainWindowView: View {
                 .environmentObject(appState.changesDecisions)
                 .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
         case .lab:
-            LabListView()
+            LabListView(privacy: appState.knowledgeBasePrivacy)
                 .environmentObject(appState.labService)
-                .environment(\.openKBNote, StableAction { [appState] in appState.requestOpenKBNote($0) })
+                .environmentObject(appState.knowledgeBaseService)
+                .environmentObject(appState.knowledgeBaseWriterBox)
         case .knowledgeBase:
-            KnowledgeBaseView(pendingNote: $appState.pendingKBNote, privacy: appState.knowledgeBasePrivacy,
-                              openLab: { [appState] in appState.requestedSidebar = .lab })
+            // A note names the Lab threads that use it, so the page follows the Lab's reads.
+            Observing(appState.labService) {
+                KnowledgeBaseView(pendingNote: $appState.pendingKBNote,
+                                  pendingConnections: $appState.pendingKBConnections,
+                                  pendingTag: $appState.pendingKBTag,
+                                  privacy: appState.knowledgeBasePrivacy,
+                                  openLab: { [appState] in appState.requestedSidebar = .lab },
+                                  labUses: appState.labService.uses,
+                                  openLabThread: { [appState] in appState.requestOpenLabThread($0) })
+            }
                 .environmentObject(appState.knowledgeBaseService)
                 .environmentObject(appState.knowledgeBaseWriterBox)
         }

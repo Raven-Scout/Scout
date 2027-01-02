@@ -26,6 +26,8 @@ struct LabThreadView: View {
     @EnvironmentObject var lab: LabService
     @EnvironmentObject var appState: AppState
     @Environment(\.undoManager) private var undoManager
+    /// Opens a note over this page (`LabListView` sets it).
+    @Environment(\.openKBNote) private var openKBNote
 
     let slug: String
     /// Clears the list's selection ("Back to the list" from the gone state).
@@ -33,7 +35,14 @@ struct LabThreadView: View {
     /// Runs an owner verb; the String is the EID for an experiment's action.
     /// nil (the app's case) runs it through `LabActions`; tests pass their own.
     var onVerb: ((LabVerb, String?) -> Void)? = nil
+    /// False while another page is open over this one: Scout's replies stay unread.
+    let isShown: Bool
+    /// Whether a source's name is a vault file's and no note's (`LabSourceRow`).
+    let isVaultFile: (String) -> Bool
 
+    /// `isShown` as it is now. A load that started before a note opened over the page reads
+    /// this when it lands; its own copy of `isShown` would be out of date.
+    @State private var shownNow: Bool
     @State private var phase: LabThreadPhase
     @State private var attempt = 0
     @State private var showsClosedQuestions = false
@@ -55,10 +64,14 @@ struct LabThreadView: View {
     /// `initialPhase` is the kept copy when there is one (`LabThreadRefresh.openingPhase`);
     /// tests also use it to render a state without running `lab show`.
     init(slug: String, initialPhase: LabThreadPhase = .loading,
-         onBack: @escaping () -> Void = {}, onVerb: ((LabVerb, String?) -> Void)? = nil) {
+         onBack: @escaping () -> Void = {}, onVerb: ((LabVerb, String?) -> Void)? = nil,
+         isShown: Bool = true, isVaultFile: @escaping (String) -> Bool = { _ in false }) {
         self.slug = slug
         self.onBack = onBack
         self.onVerb = onVerb
+        self.isShown = isShown
+        self.isVaultFile = isVaultFile
+        _shownNow = State(initialValue: isShown)
         _phase = State(initialValue: initialPhase)
     }
 
@@ -67,6 +80,13 @@ struct LabThreadView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .task(id: Self.loadKey(slug: slug, revision: lab.revision, threadEdit: lab.threadEdit(slug),
                                    attempt: attempt)) { await load() }
+            .onChange(of: isShown) { _, shown in
+                shownNow = shown
+                // Replies that arrived while the page was covered are read now.
+                if shown, case .loaded(let doc) = phase {
+                    appState.markLabSeen(slug, newest: LabThreadModel.newestReply(doc))
+                }
+            }
             // The button and message come from the presented op, so the dialog keeps its
             // words while it closes after `confirming` is cleared.
             .confirmationDialog(
@@ -100,7 +120,7 @@ struct LabThreadView: View {
         case .open:
             guard case .loaded(let doc) = phase,
                   let target = doc.experiments.first(where: { $0.eid == eid })?.target else { return }
-            appState.requestOpenKBNote(target)
+            openKBNote?(target)
         default:
             guard let op = LabActions.op(for: verb, slug: slug, eid: eid) else { return }
             if LabActions.confirmation(for: op) != nil {
@@ -161,7 +181,7 @@ struct LabThreadView: View {
 
     private func load() async {
         let key = Self.pageKey(slug: slug, attempt: attempt)
-        let next = await Self.read(slug, lab: lab, appState: appState)
+        let next = await Self.read(slug, lab: lab, appState: appState, isShown: { shownNow })
         guard !Task.isCancelled else { return }
         let settled = LabThreadRefresh.settle(current: phase, read: next)
         phase = settled.phase
@@ -197,11 +217,13 @@ struct LabThreadView: View {
     }
 
     /// Reads `slug`'s page. Only a page that loaded marks its Scout replies seen:
-    /// a gone or failed one leaves the badge alone.
-    static func read(_ slug: String, lab: LabService, appState: AppState) async -> LabThreadPhase {
+    /// a gone or failed one leaves the badge alone, and so does one that another page
+    /// covers when the read lands (`isShown`).
+    static func read(_ slug: String, lab: LabService, appState: AppState,
+                     isShown: () -> Bool = { true }) async -> LabThreadPhase {
         do {
             let doc = try await lab.thread(slug)
-            if !Task.isCancelled {
+            if !Task.isCancelled, isShown() {
                 appState.markLabSeen(slug, newest: LabThreadModel.newestReply(doc))
             }
             return .loaded(doc)
@@ -358,8 +380,10 @@ struct LabThreadView: View {
                 .font(DS.font(.label, weight: .semibold))
                 .foregroundStyle(DS.Ink.p1)
                 .fixedSize(horizontal: false, vertical: true)
+            // `requestOpenKBNote`, not `openKBNote`: this is the thread's own page, which
+            // inside the Lab leads back to the page already showing.
             LabTechnicalDetails(lines: lines,
-                                action: ProblemAction(LabThreadCopy.openInKB) { appState.requestOpenKBNote(doc.slug) })
+                                action: ProblemAction(LabListCopy.openInKB) { appState.requestOpenKBNote(doc.slug) })
         }
     }
 
@@ -392,7 +416,7 @@ struct LabThreadView: View {
         if !lines.isEmpty || !doc.inProgress.isEmpty {
             let split = LabThreadModel.changesSplit(lines)
             let now = Date()
-            let open: (String) -> Void = { appState.requestOpenKBNote($0) }
+            let open: (String) -> Void = { openKBNote?($0) }
             section(LabThreadModel.whatChangedTitle) {
                 ForEach(Array(doc.inProgress.enumerated()), id: \.offset) { _, r in
                     LabRunningRow(item: r, open: open)
@@ -461,15 +485,15 @@ struct LabThreadView: View {
         }
     }
 
-    /// "Sources (n)": the notes the thread rests on, five at a time, each opening in the
-    /// Knowledge Base.
+    /// "Sources (n)": the notes the thread rests on, newest first, five at a time.
     @ViewBuilder
     private func sources(_ doc: LabThreadDocument) -> some View {
         if !doc.evidence.isEmpty {
             let shown = LabThreadModel.sourcesShown(total: doc.evidence.count, pages: sourcePages)
             section(LabThreadModel.sourcesHeading(doc.evidence.count)) {
-                ForEach(Array(doc.evidence.prefix(shown).enumerated()), id: \.offset) { _, ev in
-                    LabSourceRow(evidence: ev) { appState.requestOpenKBNote(ev.target) }
+                let now = Date()
+                ForEach(Array(LabThreadModel.sourcesNewestFirst(doc).prefix(shown).enumerated()), id: \.offset) { _, ev in
+                    LabSourceRow(evidence: ev, now: now, isVaultFile: isVaultFile) { openKBNote?($0) }
                 }
                 if let more = LabThreadModel.moreSourcesLabel(total: doc.evidence.count, shown: shown) {
                     Button(more) { sourcePages += 1 }
@@ -516,7 +540,6 @@ nonisolated enum LabThreadCopy {
     static let more = "More actions"
     static let moreHelp = "Pause, resume, close or reopen this thread"
     static let backToList = "Back to the list"
-    static let openInKB = "Open in Knowledge Base"
     static let tryAgain = "Try again"
     static let failedTitle = "Scout couldn't open this thread just now."
     static let staleTitle = "Scout couldn't refresh this thread, so this is the copy from earlier."

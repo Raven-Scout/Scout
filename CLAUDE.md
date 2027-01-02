@@ -106,7 +106,7 @@ first.** The two have different languages, test runners, and release flows.
     | `protection-status.json` | `scoutctl protection status --json` | `test_run_protection_contract.py` | Run protection card (`RunProtectionTests`) |
     | `run-ledger.json` | `scoutctl runs --json` (`scout/run_ledger.py`) | `test_run_ledger_contract.py` | Health panel, `RunLedger.parse` (`RunLedgerContractTests`) |
     | `changes.json`, `engagement.json`, `changes-digest.json` | `scoutctl changes --json`, `engagement --json`, `changes digest --json` | `test_changes_contract.py` | `ChangesContractTests` |
-    | `lab-list.json`, `lab-list-detached.json`, `lab-thread.json` | `scoutctl lab list --json`, `lab show --json` (`scout/lab/summary.py`) | `test_lab_contract.py` | `LabContractTests` |
+    | `lab-list.json`, `lab-list-detached.json`, `lab-thread.json`, `lab-uses.json` | `scoutctl lab list --json`, `lab show --json`, `lab uses --json` (`scout/lab/summary.py`) | `test_lab_contract.py` | `LabContractTests` |
     | `kb-usage.json` | `scoutctl kb usage --json` (`scout/kb/usage/report.py`) | `test_kb_usage_contract.py` | no app reader yet |
     | `delegate-status.json` | `scoutctl delegate status --json` (#550) | `test_delegate_status_contract.py` | Agent copies card, `DelegateStatus.parse` (`DelegateStatusTests`) |
     | `inbox-review.json` | `scoutctl inbox review … --json` (#550 V4b3) | `test_inbox_review_contract.py` | `InboxReviewTests` |

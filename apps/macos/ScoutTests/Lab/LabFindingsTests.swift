@@ -399,7 +399,9 @@ struct LabFindingsTests {
             await lab.refresh()
             #expect(lab.availability == .ready)
             ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
-                .environmentObject(vault.state.vaultUndo))
+                .environmentObject(vault.state.vaultUndo)
+                .environmentObject(vault.state.knowledgeBaseService)
+                .environmentObject(vault.state.knowledgeBaseWriterBox))
         }
     }
 

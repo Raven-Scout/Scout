@@ -18,8 +18,8 @@ nonisolated enum KBLabPages {
     /// The Lab's folder, relative to the Scout folder.
     static let folder = "knowledge-base/lab"
 
-    /// What the editor says on a Lab page.
-    static let notice = "Lab pages are changed from the Lab tab."
+    /// What the editor says on a Lab page, in the Knowledge Base and in the Lab itself.
+    static let notice = "Lab pages are read-only. To ask for a change, comment on the thread in the Lab."
 
     /// Whether `relativePath` (relative to the Scout folder, as the tree and
     /// the index have it) is the Lab folder or inside it.

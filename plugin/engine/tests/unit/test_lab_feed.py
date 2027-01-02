@@ -89,10 +89,10 @@ def test_feed_order_and_kinds(vault: Path) -> None:
     assert f.private == 0 and f.in_progress == []
 
 
-def test_item_json_has_the_seven_keys(vault: Path) -> None:
+def test_item_json_has_the_eight_keys(vault: Path) -> None:
     thread, timeline = load(vault)
     f = feed.build(vault, thread, timeline, [T1], visible=everything)
-    assert set(f.items[1].as_json()) == {"kind", "id", "title", "headline", "verdict", "date", "ref"}
+    assert set(f.items[1].as_json()) == {"kind", "id", "title", "headline", "verdict", "date", "ref", "refs"}
 
 
 def test_owner_entry_with_found_is_a_result(vault: Path) -> None:

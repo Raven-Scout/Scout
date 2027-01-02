@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// What the composer is writing: a comment, or a new question for the thread.
@@ -131,15 +132,10 @@ struct LabCommentComposer: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: 6) {
             if mode == .comment && choices.count > 1 {
-                Picker(Self.aboutLabel, selection: $aboutID) {
-                    ForEach(choices) { choice in
-                        Text(choice.label).tag(choice.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .fixedSize()
+                LabCommentAboutPicker(choices: choices, aboutID: $aboutID)
             }
             CommentTextEditor(text: $state.text, focus: $editorFocused, minHeight: 32)
+                .refusesKeysWhenDisabled()
                 .overlay(alignment: .topLeading) {
                     if state.text.isEmpty {
                         Text(Self.placeholder(for: mode))
@@ -181,5 +177,60 @@ struct LabCommentComposer: View {
             let landed = await onSubmit(sent.target, sent.text)
             state.finishSubmit(succeeded: landed)
         }
+    }
+}
+
+/// What a comment is about, as a menu: as wide as its longest choice, or as its pane when
+/// that is narrower. One that couldn't shrink pushed the whole page past the pane's edge.
+struct LabCommentAboutPicker: View {
+    let choices: [LabCommentChoice]
+    @Binding var aboutID: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            picker.fixedSize()
+            picker
+        }
+    }
+
+    private var picker: some View {
+        Picker(LabCommentComposer.aboutLabel, selection: $aboutID) {
+            ForEach(choices) { choice in
+                Text(choice.label).tag(choice.id)
+            }
+        }
+        .pickerStyle(.menu)
+    }
+}
+
+extension View {
+    /// For a `TextEditor`: takes the keys from it, and keeps Tab off it, while it is disabled.
+    /// SwiftUI leaves a disabled one editable, so a comment box covered by a note went on
+    /// taking what was typed. The box, its text and its caret stay as they are.
+    func refusesKeysWhenDisabled() -> some View { background(DisabledTextEditorKeys()) }
+}
+
+private struct DisabledTextEditorKeys: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ marker: NSView, context: Context) {
+        let enabled = context.environment.isEnabled
+        guard let box = Self.textBox(at: marker) else { return }
+        if !enabled { box.window?.releaseKeys(from: box) }
+        // Tab stops at the text view even when that is hidden, but not when its scroll view is.
+        if box.isHidden == enabled { box.isHidden = !enabled }
+    }
+
+    /// The text view over `marker`, as the scroll view it is in. SwiftUI puts it beside the
+    /// marker, in the page's scroll view, so another page's box in the same place is further
+    /// away than this one.
+    private static func textBox(at marker: NSView) -> NSScrollView? {
+        let place = marker.convert(marker.bounds, to: nil)
+        func find(in view: NSView) -> NSScrollView? {
+            if let text = view as? NSTextView, !text.isFieldEditor,
+               let box = text.enclosingScrollView, box.convert(box.bounds, to: nil).intersects(place) { return box }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return sequence(first: marker, next: \.superview).lazy.compactMap(find).first
     }
 }

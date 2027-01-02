@@ -552,6 +552,34 @@ def writing_findings(vault: Path) -> list[Finding]:
     return out
 
 
+# --- private Evidence (warning) -------------------------------------------------------------
+
+EVIDENCE_CHECK = "lab-evidence"
+
+
+def evidence_findings(vault: Path) -> list[Finding]:
+    """A warning for each Evidence row of a normal thread that may name a private note, by the test ``lab`` refuses
+    one with: a row written by hand, or a note made private later, stays. Neither the note's name nor its title is
+    repeated. Never blocking."""
+    from scout.lab import ops
+
+    names = ops._NoteNames(vault)
+    return [
+        Finding(
+            paths.front_page(vault, thread.slug).relative_to(vault).as_posix(),
+            EVIDENCE_CHECK,
+            False,
+            f"thread '{thread.slug}' is normal, but the note on this Evidence row is private; "
+            "make the thread private or remove the row",
+            row.line,
+        )
+        for thread in ops._threads(vault)
+        if thread.visibility != "private"
+        for row in thread.evidence
+        if names.may_be_private(row.target)
+    ]
+
+
 # --- lab.md ----------------------------------------------------------------------------
 
 

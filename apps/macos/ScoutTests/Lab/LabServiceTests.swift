@@ -13,18 +13,34 @@ private func failed(_ code: Int32, _ stderr: String) -> ProcessResult {
     ProcessResult(exitCode: code, stdout: Data(), stderr: Data(stderr.utf8))
 }
 
+private let noSuchUses = failed(2, "Usage: scoutctl lab [OPTIONS] COMMAND [ARGS]...\nError: No such command 'uses'.")
+
+private func isUses(_ arguments: [String]) -> Bool { arguments.suffix(3) == ["lab", "uses", "--json"] }
+
 /// One canned result per call (the last repeats), recording every call's arguments.
+/// `lab uses`, read behind each good list read, has its own results and its own record.
 /// (Both runners here conform in an extension: Swift 6.2 can reject an actor that takes a
 /// `nonisolated protocol` conformance on its declaration.)
 private actor StubLabRunner {
     private var results: [ProcessResult]
     private var arguments: [[String]] = []
+    private var usesResults: [ProcessResult]
+    private var usesArguments: [[String]] = []
 
-    init(_ results: [ProcessResult]) { self.results = results }
+    init(_ results: [ProcessResult], uses: [ProcessResult] = [noSuchUses]) {
+        self.results = results
+        self.usesResults = uses
+    }
 
     func recorded() -> [[String]] { arguments }
 
+    func recordedUses() -> [[String]] { usesArguments }
+
     private func next(_ args: [String]) -> ProcessResult {
+        if isUses(args) {
+            usesArguments.append(args)
+            return usesResults.count > 1 ? usesResults.removeFirst() : usesResults[0]
+        }
         arguments.append(args)
         return results.count > 1 ? results.removeFirst() : results[0]
     }
@@ -72,8 +88,37 @@ extension GatedLabRunner: ProcessRunner {
     nonisolated func run(
         executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?
     ) async throws -> ProcessResult {
+        if isUses(arguments) { return noSuchUses }
         await pass()
         return result
+    }
+}
+
+/// Answers the list at once; each `lab uses` waits for the test to give it its answer.
+private actor HeldUsesRunner {
+    private let list: ProcessResult
+    private var waiting: [CheckedContinuation<ProcessResult, Never>] = []
+    private var usesCalls = 0
+
+    init(list: ProcessResult) { self.list = list }
+
+    func callCount() -> Int { usesCalls }
+    func held() -> Int { waiting.count }
+
+    func answer(_ result: ProcessResult) { waiting.removeFirst().resume(returning: result) }
+
+    private func next(_ args: [String]) async -> ProcessResult {
+        guard isUses(args) else { return list }
+        usesCalls += 1
+        return await withCheckedContinuation { waiting.append($0) }
+    }
+}
+
+extension HeldUsesRunner: ProcessRunner {
+    nonisolated func run(
+        executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL?
+    ) async throws -> ProcessResult {
+        await next(arguments)
     }
 }
 
@@ -366,6 +411,79 @@ struct LabServiceTests {
         await #expect(throws: LabServiceError.noSuchThread("summary-drift")) { try await service.thread("summary-drift") }
         #expect(service.cachedThread("summary-drift") == nil)
         #expect(service.cachedThread("another") == nil)
+    }
+
+    // MARK: - Uses
+
+    private static let oneUse = ["topics/a.md": [LabUse(slug: "newer", title: "Newer")]]
+    private static let newerUses = Data(
+        #"{"schema_version":1,"notes":{"topics/a.md":[{"slug":"newer","title":"Newer"}]}}"#.utf8)
+
+    @Test func aGoodListReadIsFollowedByUses() async throws {
+        let runner = StubLabRunner([ok(try fixture("lab-list"))], uses: [ok(try fixture("lab-uses"))])
+        let service = makeService(runner: runner)
+        #expect(service.uses == [:])
+        await service.refresh()
+        let expected = try LabDecode.uses(fixture("lab-uses")).notes
+        #expect(await waitUntil { service.uses == expected })
+        #expect(await runner.recordedUses() == [prefix + ["lab", "uses", "--json"]])
+    }
+
+    @Test func aFailedListReadDoesNotReadUses() async throws {
+        let runner = StubLabRunner([failed(1, "Error: lab lock busy")])
+        let service = makeService(runner: runner)
+        await service.refresh()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(await runner.recordedUses().isEmpty)
+    }
+
+    @Test func anEngineWithoutUsesLeavesItEmptyAndReady() async throws {
+        let runner = StubLabRunner([ok(try fixture("lab-list"))], uses: [ok(try fixture("lab-uses")), noSuchUses])
+        let service = makeService(runner: runner)
+        await service.refresh()
+        #expect(await waitUntil { !service.uses.isEmpty })
+        await service.refresh()
+        #expect(await waitUntil { service.uses.isEmpty })
+        #expect(service.availability == .ready)
+    }
+
+    /// Reads run one at a time, so once call `n` is made the answer to `n - 1` has been taken in.
+    @Test func aFailedUsesReadKeepsTheLastGoodValue() async throws {
+        let future = Data(#"{"schema_version":2,"notes":{}}"#.utf8)
+        let runner = StubLabRunner([ok(try fixture("lab-list"))],
+                                   uses: [ok(Self.newerUses), failed(1, "Error: lab lock busy"),
+                                          ok(Data("not json".utf8)), ok(future), failed(1, "Error: busy")])
+        let service = makeService(runner: runner)
+        await service.refresh()
+        #expect(await waitUntil { service.uses == Self.oneUse })
+        for call in 2...5 {
+            await service.refresh()
+            #expect(await waitUntil { await runner.recordedUses().count == call })
+            #expect(service.uses == Self.oneUse)
+        }
+        #expect(service.availability == .ready)
+    }
+
+    /// A slow `lab uses` holds nothing up, and a later one waits for it, so the newer answer
+    /// is the one that stays.
+    @Test func aSlowUsesReadHoldsNothingUpAndIsNotOvertaken() async throws {
+        let runner = HeldUsesRunner(list: ok(try fixture("lab-list")))
+        let service = makeService(runner: runner)
+        await service.refresh()
+        #expect(service.availability == .ready)
+        #expect(service.list != nil)
+        #expect(await waitUntil { await runner.held() == 1 })
+        await service.refresh()
+        await service.refresh()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(await runner.callCount() == 1)
+
+        await runner.answer(ok(try fixture("lab-uses")))
+        #expect(await waitUntil { await runner.held() == 1 })
+        await runner.answer(ok(Self.newerUses))
+        #expect(await waitUntil { service.uses == Self.oneUse })
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(await runner.callCount() == 2)
     }
 
     @Test func failureMapping() {

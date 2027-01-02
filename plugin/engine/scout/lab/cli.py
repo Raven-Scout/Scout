@@ -2,7 +2,7 @@
 
 Top-level imports stay minimal (Typer, stdlib, ``scout.errors``): each command imports the lab
 modules inside its body so ``scoutctl`` startup is unaffected (``tests/perf/test_no_heavy_imports.py``).
-Write commands print ``ok <slug> <what>`` and never commit. ``list``/``show`` print JSON with ``--json``.
+Write commands print ``ok <slug> <what>`` and never commit. ``list``/``show``/``uses`` print JSON with ``--json``.
 The vault is ``paths.data_dir(--vault)``: ``--vault`` > ``$SCOUT_DATA_DIR`` > the vault around the
 working directory > ``~/Scout``.
 """
@@ -27,6 +27,7 @@ evidence_app = typer.Typer(help="A thread's evidence list.", no_args_is_help=Tru
 timeline_app = typer.Typer(help="A thread's timeline.", no_args_is_help=True)
 experiment_app = typer.Typer(help="Experiments on a thread.", no_args_is_help=True)
 migration_app = typer.Typer(help="The one-time move from the research queue onto the Lab.", no_args_is_help=True)
+sources_app = typer.Typer(help="The notes past findings rest on.", no_args_is_help=True)
 app.add_typer(question_app, name="question")
 app.add_typer(understanding_app, name="understanding")
 app.add_typer(standing_app, name="standing")
@@ -34,11 +35,15 @@ app.add_typer(evidence_app, name="evidence")
 app.add_typer(timeline_app, name="timeline")
 app.add_typer(experiment_app, name="experiment")
 app.add_typer(migration_app, name="migration")
+app.add_typer(sources_app, name="sources")
 
 _HANDLE_RE = HANDLE_RE
 _RESERVED_HANDLE = RESERVED_HANDLE
 
 _AuthorOpt = typer.Option(..., "--author", help="Handle of the person acting ([A-Za-z][A-Za-z0-9._-]*; not 'scout').")
+_SourceOpt = typer.Option(
+    [], "--source", help="A KB note the finding or answer rests on: its name or path (repeatable)."
+)
 _ReasonOpt = typer.Option(None, "--reason", help="Why (recorded on the timeline).")
 
 
@@ -108,6 +113,11 @@ def _read_text(path: Path) -> str:
 
 def _ok(slug: str, what: str) -> None:
     typer.echo(f"ok {slug} {what}")
+
+
+def _name_unlisted(names: list[str]) -> None:
+    for name in names:
+        typer.echo(f"{name} isn't in the thread's Evidence; add it with `lab evidence add`", err=True)
 
 
 def _dump(doc: Any) -> None:
@@ -196,6 +206,25 @@ def cli_show(
         typer.echo(f"problem (line {p['line']}): {p['message']}")
 
 
+@app.command("uses")
+def cli_uses(
+    ctx: typer.Context,
+    as_json: bool = typer.Option(False, "--json", help="Print the lab-uses JSON document."),
+    reader: str | None = _ReaderOpt,
+) -> None:
+    """Which threads rest on each note: one line per note some thread's Evidence names."""
+    from scout.lab import summary
+
+    vault = _vault(ctx)
+    labels, full = _labels(vault, reader)
+    doc = summary.lab_uses(vault, labels, full=full)
+    if as_json:
+        _dump(doc)
+        return
+    for path, threads in doc["notes"].items():
+        typer.echo(f"{path}\t{', '.join(t['slug'] for t in threads)}")
+
+
 @app.command("lint")
 def cli_lint(
     ctx: typer.Context,
@@ -226,7 +255,12 @@ def cli_lint(
     if not files:
         from scout import config
 
-        for f in [*lint.study_findings(vault, config.now(vault)), *lint.writing_findings(vault)]:
+        vault_wide = [
+            *lint.study_findings(vault, config.now(vault)),
+            *lint.writing_findings(vault),
+            *lint.evidence_findings(vault),
+        ]
+        for f in vault_wide:
             typer.echo(f"{f.path}:{f.line or 1}: {f.check}: {f.message}")
     if blocking:
         raise typer.Exit(1)
@@ -450,6 +484,41 @@ def cli_migration_finish(ctx: typer.Context) -> None:
     typer.echo(f"ok lab migration finished ({plural.count(len(state.proposals), 'proposal')})")
 
 
+# --- sources ---------------------------------------------------------------------------
+
+
+@sources_app.command("backfill")
+def cli_sources_backfill(
+    ctx: typer.Context,
+    apply: bool = typer.Option(False, "--apply", help="Write the bullets (the owner's; without it, only the plan)."),
+) -> None:
+    """Link past findings to their notes, from git: an Evidence bullet for each research-run entry without one.
+
+    The notes are those the entry's commit changed that the thread's Evidence names. One to three are written;
+    with none, or four or more, the entry is left alone. Makes no commit.
+    """
+    from scout.lab import backfill
+
+    vault = _vault(ctx)
+    if not _labels(vault, None)[1]:
+        raise LabError("`lab sources backfill` names private threads' notes; this reader may not see them")
+    matches = backfill.plan(vault)
+    for match in matches:
+        why = {"write": "", "none": "nothing to write", "many": "too many: "}[match.state]
+        line = f"{match.slug}  {match.stamp}  {why}{', '.join(match.notes)}"
+        if match.private:
+            line += f" ({plural.count(match.private, 'private note')} skipped)"
+        typer.echo(line)
+    states = [match.state for match in matches]
+    none, many = states.count("none"), states.count("many")
+    typer.echo(f"{states.count('write')} to write, {none} with nothing to write, {many} with too many")
+    if not apply:
+        typer.echo("Nothing changed. Add --apply to write.")
+        return
+    written = backfill.apply(vault, matches)
+    typer.echo(f"Wrote {plural.count(written, 'entry', 'entries')}.")
+
+
 # --- questions, understanding, evidence, timeline --------------------------------------
 
 
@@ -475,12 +544,14 @@ def cli_question_answer(
     slug: str = typer.Argument(...),
     qid: str = typer.Argument(..., metavar="QID"),
     note: str = typer.Option(..., "--note"),
+    source: list[str] = _SourceOpt,
 ) -> None:
     """Answer a question."""
     from scout.lab import ops
 
-    ops.question_answer(_vault(ctx), slug, qid, note)
+    unlisted = ops.question_answer(_vault(ctx), slug, qid, note, sources=source)
     _ok(slug, f"answer {qid}")
+    _name_unlisted(unlisted)
 
 
 @question_app.command("drop")
@@ -550,12 +621,14 @@ def cli_timeline_add(
     questions: str = typer.Option(..., "--questions"),
     steers: str | None = typer.Option(None, "--steers"),
     evidence: str | None = typer.Option(None, "--evidence"),
+    source: list[str] = _SourceOpt,
 ) -> None:
     """Prepend a timeline entry."""
     from scout.lab import ops
 
-    ops.timeline_add(_vault(ctx), slug, tag, did, found, questions, steers, evidence)
+    unlisted = ops.timeline_add(_vault(ctx), slug, tag, did, found, questions, steers, evidence, sources=source)
     _ok(slug, "timeline")
+    _name_unlisted(unlisted)
 
 
 # --- experiments -----------------------------------------------------------------------

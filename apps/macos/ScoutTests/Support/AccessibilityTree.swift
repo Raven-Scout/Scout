@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import SwiftUI
 import Testing
+import WebKit
 @testable import Scout
 
 /// Reads the accessibility tree SwiftUI builds for a view, as VoiceOver
@@ -160,6 +161,46 @@ enum AccessibilityTree {
         return remoteNodes(windowIdentifier: id)
     }
 
+    /// The elements under `view` as the view itself answers, not as an assistive client reads
+    /// them (see the type's comment): good for finding and pressing a control, also with the
+    /// screen locked, but not for what VoiceOver says.
+    fileprivate static func inProcess(_ view: NSView) -> [(node: Node, press: () -> Bool)] {
+        var out: [(node: Node, press: () -> Bool)] = []
+        // SwiftUI's elements answer the `accessibility…` methods without declaring
+        // `NSAccessibilityProtocol`, so they are asked by name.
+        func ask(_ element: NSObject, _ key: String, _ getter: String? = nil) -> Any? {
+            element.responds(to: Selector(getter ?? key)) ? element.value(forKey: key) : nil
+        }
+        func text(_ value: Any?) -> String {
+            switch value {
+            case let s as String: return s
+            case let s as NSAttributedString: return s.string
+            case let n as NSNumber: return n.stringValue
+            default: return ""
+            }
+        }
+        func walk(_ any: Any, depth: Int) {
+            // A web page answers from another process.
+            guard depth < 60, !(any is WKWebView), let element = any as? NSObject else { return }
+            let label = text(ask(element, "accessibilityLabel"))
+            out.append((Node(role: text(ask(element, "accessibilityRole")),
+                             label: label.isEmpty ? text(ask(element, "accessibilityTitle")) : label,
+                             value: text(ask(element, "accessibilityValue")),
+                             identifier: text(ask(element, "accessibilityIdentifier")),
+                             isSelected: ask(element, "accessibilitySelected", "isAccessibilitySelected") as? Bool ?? false,
+                             isEnabled: ask(element, "accessibilityEnabled", "isAccessibilityEnabled") as? Bool ?? true),
+                        {
+                            let press = #selector(NSAccessibilityProtocol.accessibilityPerformPress)
+                            guard element.responds(to: press) else { return false }
+                            typealias Press = @convention(c) (NSObject, Selector) -> Bool
+                            return unsafeBitCast(element.method(for: press), to: Press.self)(element, press)
+                        }))
+            for child in ask(element, "accessibilityChildren") as? [Any] ?? [] { walk(child, depth: depth + 1) }
+        }
+        walk(view, depth: 0)
+        return out
+    }
+
     /// The window's content as `AXUIElement` reads it, depth first, without
     /// the window's own title bar; nil when no window has the identifier.
     private static func remoteNodes(windowIdentifier: String) -> [Node]? {
@@ -233,7 +274,7 @@ enum AccessibilityTree {
 /// one-minute limit on CI.
 @MainActor
 final class LiveAccessibilityTree {
-    private let window: NSWindow
+    let window: NSWindow
     private let host: NSView
     private static let readGap: Duration = .milliseconds(400)
     /// How many times a read's own duration the main actor stays free after it.
@@ -285,7 +326,53 @@ final class LiveAccessibilityTree {
         return out ?? AccessibilityTree.unreachable()
     }
 
+    /// The page's elements read in process (`AccessibilityTree.inProcess`), once `condition`
+    /// holds or `timeout` has passed: for a test about what a page does, which then runs with
+    /// the screen locked too.
+    @discardableResult
+    func elements(until condition: ([AccessibilityTree.Node]) -> Bool = { _ in true },
+                  timeout: Duration = .seconds(15)) async -> [AccessibilityTree.Node] {
+        await inProcess(timeout: timeout) { condition($0.map(\.node)) }.map(\.node)
+    }
+
+    /// Presses the first enabled button called `name`, or with that identifier, once there is
+    /// one. Says whether there was.
+    func press(_ name: String, timeout: Duration = .seconds(15)) async -> Bool {
+        func matches(_ node: AccessibilityTree.Node) -> Bool {
+            node.isEnabled && (node.label == name || node.identifier == name)
+        }
+        var pressed = false
+        await inProcess(timeout: timeout) { found in
+            pressed = found.contains { matches($0.node) && $0.press() }
+            return pressed
+        }
+        return pressed
+    }
+
+    @discardableResult
+    private func inProcess(timeout: Duration,
+                           until done: ([(node: AccessibilityTree.Node, press: () -> Bool)]) -> Bool)
+        async -> [(node: AccessibilityTree.Node, press: () -> Bool)] {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        var found: [(node: AccessibilityTree.Node, press: () -> Bool)] = []
+        repeat {
+            try? await Task.sleep(for: Self.readGap)
+            await KeyWindowGate.acquire()
+            AccessibilityTree.switchOn()
+            try? await Task.sleep(for: Self.settle)
+            host.layoutSubtreeIfNeeded()
+            found = AccessibilityTree.inProcess(host)
+            let isDone = done(found)
+            AccessibilityTree.switchOff()
+            KeyWindowGate.release()
+            if isDone { return found }
+        } while clock.now < deadline
+        return found
+    }
+
     func close() {
+        window.orderOut(nil)
         window.contentView = nil
     }
 }

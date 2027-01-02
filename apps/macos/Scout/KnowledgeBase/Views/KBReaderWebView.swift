@@ -133,6 +133,9 @@ struct KBReaderWebView: View {
                     binding.wrappedValue = edit.snapshot
                 }
                 Self.sendRender(bridge, source: binding.wrappedValue, resolve: resolve, reset: false, session: session, force: true)
+                // The edit may have been saved while it was open (another page covered the
+                // note): the file gets its old text back. Otherwise nothing changed to save.
+                editFinished()
             case "comment":
                 guard session.inline == nil,
                       let text = body["text"] as? String,

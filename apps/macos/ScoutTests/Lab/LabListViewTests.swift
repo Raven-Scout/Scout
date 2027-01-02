@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 import Testing
@@ -95,7 +96,9 @@ struct LabListViewTests {
                 LabListView(initialSelection: selection)
                     .environmentObject(lab)
                     .environmentObject(vault.state)
-                    .environmentObject(vault.state.vaultUndo))
+                    .environmentObject(vault.state.vaultUndo)
+                    .environmentObject(vault.state.knowledgeBaseService)
+                    .environmentObject(vault.state.knowledgeBaseWriterBox))
         }
     }
 
@@ -108,7 +111,9 @@ struct LabListViewTests {
         await lab.refresh()
         #expect(lab.availability == .engineUnavailable)
         ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
-            .environmentObject(vault.state.vaultUndo))
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox))
     }
 
     /// The thread page in each state: the fixture loaded (and with a problem), gone and failed.
@@ -261,6 +266,41 @@ struct LabListViewTests {
         #expect(LabThreadView.pageKey(slug: "a", attempt: 0) != LabThreadView.pageKey(slug: "b", attempt: 0))
     }
 
+    /// A menu is as wide as its longest choice, and a question is long: one that couldn't
+    /// shrink made the whole page wider than its pane, with Send off the edge. In a window,
+    /// as the menu has no choices until it is in one.
+    @Test func theAboutMenuShrinksToItsPane() async throws {
+        let choices = [LabCommentChoice(target: .thread, label: "The whole thread"),
+                       LabCommentChoice(target: .question("Q1"), label: String(repeating: "a long question ", count: 6))]
+        func width(in pane: CGFloat) async throws -> CGFloat {
+            let page = VStack(alignment: .leading) {
+                LabCommentAboutPicker(choices: choices, aboutID: .constant(LabCommentTarget.thread.flag))
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            let host = NSHostingView(rootView: page)
+            host.sizingOptions = []
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: pane, height: 100),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            func menu(in view: NSView) -> NSPopUpButton? {
+                if let menu = view as? NSPopUpButton { return menu }
+                for child in view.subviews { if let found = menu(in: child) { return found } }
+                return nil
+            }
+            _ = try await WindowEvents.wait {
+                host.layoutSubtreeIfNeeded()
+                return (menu(in: host)?.numberOfItems ?? 0) == choices.count
+            }
+            try await Task.sleep(for: .milliseconds(200))
+            host.layoutSubtreeIfNeeded()
+            return try #require(menu(in: host)).frame.width
+        }
+        let roomy = try await width(in: 1200)
+        #expect(roomy > 400 && roomy < 1000, "as wide as its choices, not as the pane")
+        #expect(try await width(in: 300) < 300)
+    }
+
     /// A comment's Send waits while another write is in flight, as the verb buttons do.
     @Test func commentSendWaitsForAWriteInFlight() {
         #expect(LabCommentComposer.canSend(canSubmit: true, writing: false))
@@ -289,7 +329,9 @@ struct LabListViewTests {
         await lab.refresh()
         #expect(LabProposalAnswers.cardSlugs(lab.list) == ["summary-drift"])
         ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
-            .environmentObject(vault.state.vaultUndo))
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox))
 
         let states: [LabAnswerState?] = [nil, .sending(.approve), .sending(.decline),
                                          .refused(.approve, details: ["cannot approve an active thread"])]
@@ -412,7 +454,9 @@ struct LabListViewTests {
         #expect(lab.availability == .failed("Error: lab lock busy"))
         #expect(runner.calls(to: "scoutctl").count == 1)
         ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
-            .environmentObject(vault.state.vaultUndo))
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox))
 
         let retry = LabListView.retry(lab)
         #expect(retry.title == "Try again")
@@ -436,7 +480,9 @@ struct LabListViewTests {
         var doc = try LabDecode.thread(labFixture("lab-thread"))
         doc.visibility = "private"
         ViewHost.render(LabListView().environmentObject(lab).environmentObject(vault.state)
-            .environmentObject(vault.state.vaultUndo))
+            .environmentObject(vault.state.vaultUndo)
+            .environmentObject(vault.state.knowledgeBaseService)
+            .environmentObject(vault.state.knowledgeBaseWriterBox))
         ViewHost.render(LabThreadView(slug: "summary-drift", initialPhase: .loaded(doc))
             .environmentObject(lab).environmentObject(vault.state))
         ViewHost.render(LabPrivatePill())
@@ -449,6 +495,122 @@ struct LabListViewTests {
         #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 1, attempt: 0))
         #expect(base != LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 1))
         #expect(base == LabThreadView.loadKey(slug: "a", revision: 1, threadEdit: 0, attempt: 0))
+    }
+
+    // MARK: - A thread asked for from a note
+
+    /// The fixture's one thread, closed, so its row sits in the group that starts collapsed.
+    private func closedThreadVault() throws -> (state: AppState, tearDown: () -> Void) {
+        var list = try #require(JSONSerialization.jsonObject(with: labFixture("lab-list")) as? [String: Any])
+        var threads = try #require(list["threads"] as? [[String: Any]])
+        threads[0]["status"] = "closed"
+        list["threads"] = threads
+        let data = try JSONSerialization.data(withJSONObject: list)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lab-request-\(UUID().uuidString)", isDirectory: true)
+        let runner = RuleBasedRunner()
+        runner.on(tool: "false", prefix: ["lab", "list", "--json"], stdout: String(decoding: data, as: UTF8.self))
+        let state = AppState(configuration: .testing(scoutDirectory: root, runner: runner))
+        return (state, { try? FileManager.default.removeItem(at: root) })
+    }
+
+    private func page(_ view: some View, _ state: AppState) -> some View {
+        view.environmentObject(state)
+            .environmentObject(state.labService)
+            .environmentObject(state.vaultUndo)
+            .environmentObject(state.knowledgeBaseService)
+            .environmentObject(state.knowledgeBaseWriterBox)
+    }
+
+    private static func showsRow(_ nodes: [AccessibilityTree.Node]) -> Bool {
+        nodes.contains { $0.identifier == "lab-row-summary-drift" }
+    }
+
+    /// Asked for before the Lab has read its list: the request waits, a later one replaces it,
+    /// and the thread is then chosen, its group opened and the pages over the old one closed.
+    @Test func aRequestedThreadIsChosenOnceTheListIsRead() async throws {
+        let vault = try closedThreadVault(); defer { vault.tearDown() }
+        let state = vault.state
+        state.requestOpenLabThread("gone")
+        state.requestOpenLabThread("summary-drift")
+        #expect(state.requestedSidebar == .lab)
+
+        let reader = LabReader()
+        reader.openThread("another")
+        #expect(reader.stack.pages == [.thread("another")])
+        let live = await LiveAccessibilityTree(page(LabListView(reader: reader), state)); defer { live.close() }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(state.pendingLabThread == "summary-drift")
+        #expect(reader.base == nil)
+
+        await state.labService.refresh()
+        #expect(try await WindowEvents.wait { reader.base == "summary-drift" })
+        #expect(reader.stack.pages.isEmpty)
+        #expect(state.pendingLabThread == nil)
+        let nodes = await live.elements(until: Self.showsRow)
+        #expect(Self.showsRow(nodes))
+    }
+
+    /// The click in the Knowledge Base: the list is already read, and the Lab appears after the request.
+    @Test func aRequestMadeBeforeTheLabOpensChoosesItsThread() async throws {
+        let vault = try closedThreadVault(); defer { vault.tearDown() }
+        let state = vault.state
+        await state.labService.refresh()
+        state.requestOpenLabThread("summary-drift")
+        let reader = LabReader()
+        let live = await LiveAccessibilityTree(page(LabListView(reader: reader), state)); defer { live.close() }
+        #expect(try await WindowEvents.wait { reader.base == "summary-drift" })
+        #expect(state.pendingLabThread == nil)
+        let nodes = await live.elements(until: Self.showsRow)
+        #expect(Self.showsRow(nodes))
+    }
+
+    /// With the Lab already open: a thread the list doesn't have leaves the page as it was.
+    @Test func aRequestForAThreadNotInTheListIsDropped() async throws {
+        let vault = try closedThreadVault(); defer { vault.tearDown() }
+        let state = vault.state
+        await state.labService.refresh()
+        let reader = LabReader()
+        let live = await LiveAccessibilityTree(page(LabListView(reader: reader), state)); defer { live.close() }
+        #expect(await live.elements(until: { $0.shows(LabListCopy.subtitle) }).shows(LabListCopy.subtitle))
+        state.requestOpenLabThread("gone")
+        #expect(try await WindowEvents.wait { state.pendingLabThread == nil })
+        #expect(reader.base == nil)
+        let nodes = await live.elements(until: { $0.shows(LabListCopy.subtitle) })
+        #expect(!Self.showsRow(nodes))  // its group stays collapsed
+
+        state.requestOpenLabThread("summary-drift")
+        #expect(try await WindowEvents.wait { reader.base == "summary-drift" })
+        #expect(state.pendingLabThread == nil)
+    }
+
+    private final class Visit: ObservableObject {
+        @Published var isOnLab = true
+    }
+
+    private struct LabVisit: View {
+        @ObservedObject var visit: Visit
+        let reader: LabReader
+        var body: some View {
+            if visit.isOnLab { LabListView(reader: reader) } else { Text("Elsewhere") }
+        }
+    }
+
+    /// Choosing by hand, or leaving the Lab, drops a request still waiting for the list.
+    @Test func aWaitingRequestIsDropped() async throws {
+        let vault = try closedThreadVault(); defer { vault.tearDown() }
+        let state = vault.state
+        let visit = Visit()
+        let live = await LiveAccessibilityTree(page(LabVisit(visit: visit, reader: LabReader()), state))
+        defer { live.close() }
+        state.requestOpenLabThread("summary-drift")
+        #expect(state.pendingLabThread == "summary-drift")
+        #expect(await live.press(LabListCopy.howItWorks))
+        #expect(try await WindowEvents.wait { state.pendingLabThread == nil })
+
+        state.requestOpenLabThread("summary-drift")
+        visit.isOnLab = false
+        #expect(try await WindowEvents.wait { state.pendingLabThread == nil })
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws -> Bool {

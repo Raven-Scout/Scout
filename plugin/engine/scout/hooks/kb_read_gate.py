@@ -221,7 +221,8 @@ def _deny_delegate_write() -> str:
 def _deny_lab_owner_verb() -> str:
     return (
         f"{MARK} A scheduled run never acts as the owner in the Lab: `scoutctl lab approve|reject|pause|resume|close|"
-        "reopen|veto` and `lab experiment stop` are the owner's, and a run's comments are Scout's own "
+        "reopen|veto`, `lab experiment stop` and `lab sources backfill --apply` are the owner's, and a run's "
+        "comments are Scout's own "
         "(`scoutctl lab comment … --author scout`; relaying an inbox line, add `--relayed-from inbox.md`)."
     )
 

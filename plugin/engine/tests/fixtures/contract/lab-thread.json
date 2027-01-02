@@ -40,13 +40,19 @@
   ],
   "evidence": [
     {
+      "as_of": "2026-11-19",
       "line": 42,
+      "path": "knowledge-base/topics/summary-drift-notes.md",
       "target": "summary-drift-notes",
+      "title": "Why length misleads",
       "why": "why changed length is a weak staleness signal"
     },
     {
+      "as_of": null,
       "line": 43,
+      "path": "knowledge-base/topics/regeneration-cost-notes.md",
       "target": "regeneration-cost-notes",
+      "title": "What a refresh costs",
       "why": "what one refresh costs per page"
     }
   ],
@@ -110,6 +116,12 @@
       "id": "T4",
       "kind": "study",
       "ref": "knowledge-base/projects/drift-studies/research/drift-T4-private.md",
+      "refs": [
+        {
+          "path": "knowledge-base/projects/drift-studies/research/drift-T4-private.md",
+          "title": "Private follow-up on rewritten pages"
+        }
+      ],
       "title": "Private follow-up on rewritten pages",
       "verdict": "PASS"
     },
@@ -119,6 +131,12 @@
       "id": "2026-11-21T01:11",
       "kind": "run",
       "ref": null,
+      "refs": [
+        {
+          "path": "knowledge-base/topics/regeneration-cost-notes.md",
+          "title": "What a refresh costs"
+        }
+      ],
       "title": "went through the rewritten-pages export; drafted E2.",
       "verdict": null
     },
@@ -128,6 +146,12 @@
       "id": "T1",
       "kind": "study",
       "ref": "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md",
+      "refs": [
+        {
+          "path": "knowledge-base/projects/drift-studies/research/drift-T1-length-rule.md",
+          "title": "Length rule on rewritten pages"
+        }
+      ],
       "title": "Length rule on rewritten pages",
       "verdict": "KILL"
     },
@@ -137,6 +161,12 @@
       "id": "E1",
       "kind": "experiment",
       "ref": "knowledge-base/lab/summary-drift/experiments/summary-drift-E1-baseline.md",
+      "refs": [
+        {
+          "path": "knowledge-base/lab/summary-drift/experiments/summary-drift-E1-baseline.md",
+          "title": "summary-drift-E1-baseline"
+        }
+      ],
       "title": "Length rule on rewritten pages",
       "verdict": null
     },
@@ -146,6 +176,12 @@
       "id": "Q1",
       "kind": "question",
       "ref": null,
+      "refs": [
+        {
+          "path": "knowledge-base/topics/summary-drift-notes.md",
+          "title": "Why length misleads"
+        }
+      ],
       "title": "Is changed length alone a usable staleness signal?",
       "verdict": null
     }
@@ -226,6 +262,7 @@
     }
   ],
   "path": "knowledge-base/lab/summary-drift/summary-drift.md",
+  "private_evidence": 0,
   "private_experiments": 0,
   "private_results": 0,
   "problems": [],

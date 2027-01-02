@@ -14,10 +14,21 @@ struct KnowledgeBaseView: View {
     /// A note another tab asked for (`AppState.requestOpenKBNote`), opened
     /// once the index is built, then cleared.
     var pendingNote: Binding<String?> = .constant(nil)
+    /// The path of a note whose connections another tab asked for
+    /// (`AppState.requestKBConnections`), mapped once the index is built, then
+    /// cleared.
+    var pendingConnections: Binding<String?> = .constant(nil)
+    /// A tag another tab asked to search for (`AppState.requestKBTag`), then
+    /// cleared.
+    var pendingTag: Binding<String?> = .constant(nil)
     /// Privacy labels for the tree's lock badge (#453); nil shows no badges.
     var privacy: KBPrivacyLabelService? = nil
     /// Opens the Lab tab, from a Lab page's read-only notice (`KBLabPages`).
     var openLab: (() -> Void)? = nil
+    /// The Lab threads that rest on each note, by its path (`LabService.uses`).
+    var labUses: [String: [LabUse]] = [:]
+    /// Opens a thread in the Lab, from a note's "Used in the Lab".
+    var openLabThread: ((String) -> Void)? = nil
 
     /// The open note. The service holds it (and the open folders), so
     /// leaving the page and coming back shows what was left.
@@ -85,7 +96,7 @@ struct KnowledgeBaseView: View {
         // Clicking a [#TAG] chip searches the KB for that tag: drive the same
         // search field a typed query uses, so the query is visible, the results
         // list is the familiar one, and clearing it returns to the tree.
-        .environment(\.kbTagHandler, { tag in search.query = "#\(tag)" })
+        .environment(\.kbTagHandler, { tag in searchTag(tag) })
         .onAppear {
             search.attach(service)
             // With no note open the page starts on what changed, never the map.
@@ -93,12 +104,23 @@ struct KnowledgeBaseView: View {
             // A return to a tree already loaded and watched reads nothing.
             service.load()
             openPendingNote()
+            openPendingConnections()
+            openPendingTag()
         }
-        .onChange(of: service.state) { _, _ in openPendingNote() }
+        .onChange(of: service.state) { _, _ in
+            openPendingNote()
+            openPendingConnections()
+        }
         .onChange(of: pendingNote.wrappedValue) { _, _ in openPendingNote() }
+        .onChange(of: pendingConnections.wrappedValue) { _, _ in openPendingConnections() }
+        .onChange(of: pendingTag.wrappedValue) { _, _ in openPendingTag() }
         // A request still waiting on the index when the user leaves is
         // dropped, so it can't fire on some later visit.
-        .onDisappear { pendingNote.wrappedValue = nil }
+        .onDisappear {
+            pendingNote.wrappedValue = nil
+            pendingConnections.wrappedValue = nil
+            pendingTag.wrappedValue = nil
+        }
     }
 
     /// Whether the tree shows its loading state: the first scan hasn't
@@ -285,7 +307,9 @@ struct KnowledgeBaseView: View {
                 onConnections: { path in showConnections(of: path) },
                 onNavigate: { navigate(toPath: $0) },
                 privacy: privacy,
-                changes: privacy?.changes
+                changes: privacy?.changes,
+                labUses: labUses[node.relativePath] ?? [],
+                onOpenLabThread: openLabThread
             )
             .id(node.id)
         } else {
@@ -307,6 +331,27 @@ struct KnowledgeBaseView: View {
     }
 
     // MARK: - Actions
+
+    /// Shows the requested note's connections when the index can say where it
+    /// is. A note that has gone since leaves the page on its overview.
+    private func openPendingConnections() {
+        guard let target = pendingConnections.wrappedValue else { return }
+        switch KBNoteRequest.outcome(target: target, state: service.state, resolve: service.resolveWikilink) {
+        case .wait: return
+        case .open(let path): showConnections(of: path)
+        case .fallback: break
+        }
+        pendingConnections.wrappedValue = nil
+    }
+
+    private func searchTag(_ tag: String) { search.query = "#\(tag)" }
+
+    /// Searches for the requested tag. It needs no wait: the hits follow the index.
+    private func openPendingTag() {
+        guard let tag = pendingTag.wrappedValue else { return }
+        searchTag(tag)
+        pendingTag.wrappedValue = nil
+    }
 
     /// Opens the requested note when the index can say where it is; a note
     /// the KB can't resolve opens in Obsidian, as entity chips used to.

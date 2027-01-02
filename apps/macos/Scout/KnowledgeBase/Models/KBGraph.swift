@@ -317,6 +317,13 @@ extension KBIndex {
         guard let name = key.split(separator: "/").last else { return false }
         return vaultNames.contains(String(name))
     }
+
+    /// True when the link names a vault file outside the notes and no note has that name,
+    /// so there is nothing to choose between.
+    nonisolated func namesOnlyAVaultFile(_ target: String) -> Bool {
+        guard let name = Self.linkKey(target).split(separator: "/").last else { return false }
+        return stemPaths[String(name)] == nil && existsInVault(target)
+    }
 }
 
 // MARK: - Network stats

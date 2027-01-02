@@ -19,7 +19,8 @@ enum LabServiceError: Error, Equatable {
 }
 
 /// The Lab's read store: `scoutctl lab list --json` for the list, `lab show <slug> --json`
-/// for one thread. The app never parses lab files itself; the engine owns that format.
+/// for one thread, `lab uses --json` for which threads rest on a note. The app never parses
+/// lab files itself; the engine owns that format.
 ///
 /// The list refreshes when anything under `knowledge-base/lab/` changes (a research run,
 /// or the owner's own write). The store watches `knowledge-base/` rather than the lab
@@ -43,8 +44,13 @@ final class LabService: ObservableObject {
     /// The newest finding read in full for the findings pane, under its `LabFinding.key`. The
     /// detail is nil when the thread's page says no more than the list does.
     @Published private(set) var findingDetail: (key: String, detail: LabFindingDetail?)?
+    /// The threads that list each note as evidence, by the note's path as the engine gives it.
+    /// Read after each good list read. Empty from an engine with no `lab uses`; a read that
+    /// fails any other way keeps the last good value.
+    @Published private(set) var uses: [String: [LabUse]] = [:]
 
-    static let listArguments = ["lab", "list", "--json"]
+    nonisolated static let listArguments = ["lab", "list", "--json"]
+    nonisolated static let usesArguments = ["lab", "uses", "--json"]
 
     static func showArguments(_ slug: String) -> [String] { ["lab", "show", slug, "--json"] }
 
@@ -57,6 +63,8 @@ final class LabService: ObservableObject {
     private var watchTask: Task<Void, Never>?
     private var inFlight: Task<Void, Never>?
     private var readAgain = false
+    private var usesReading = false
+    private var usesAgain = false
     /// Threads whose folders changed since the last debounced re-read.
     private var editedThreads: Set<String> = []
     /// The finding whose page is being read for `findingDetail`.
@@ -192,6 +200,7 @@ final class LabService: ObservableObject {
                 revision += 1
             }
             setAvailability(.ready)
+            readUses()
         } catch LabServiceError.engineTooOld {
             setAvailability(.engineTooOld)
         } catch LabServiceError.engineUnavailable {
@@ -201,6 +210,33 @@ final class LabService: ObservableObject {
         } catch {
             setAvailability(.failed(error.localizedDescription))
         }
+    }
+
+    /// Reads `lab uses` without holding the list up. One read at a time, with one more after
+    /// it for a call made meanwhile (as `refresh`), so an older answer never lands last.
+    private func readUses() {
+        usesAgain = true
+        guard !usesReading else { return }
+        usesReading = true
+        Task {
+            while usesAgain {
+                usesAgain = false
+                await readUsesOnce()
+            }
+            usesReading = false
+        }
+    }
+
+    private func readUsesOnce() async {
+        let next: [String: [LabUse]]
+        do {
+            next = try LabDecode.uses(await run(Self.usesArguments)).notes
+        } catch LabServiceError.engineTooOld {
+            next = [:]
+        } catch {
+            return
+        }
+        if next != uses { uses = next }
     }
 
     /// Runs `scoutctl` with the prefix and returns stdout, or throws what the failure means.
@@ -231,8 +267,9 @@ final class LabService: ObservableObject {
         if next != availability { availability = next }
     }
 
-    /// What one failed `scoutctl lab` run means. An engine older than the lab exits 2 with
-    /// typer's "No such command" (exit 2 alone is any usage error, so the text must match).
+    /// What one failed `scoutctl lab` run means. An engine older than the lab (or than the
+    /// command run) exits 2 with typer's "No such command" (exit 2 alone is any usage error,
+    /// so the text must match).
     nonisolated static func failure(exitCode: Int32, stderr: String) -> LabServiceError {
         if exitCode == 2 && stderr.contains("No such command") { return .engineTooOld }
         if let range = stderr.range(of: "no lab thread '") {
