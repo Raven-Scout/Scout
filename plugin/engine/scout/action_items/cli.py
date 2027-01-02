@@ -68,7 +68,7 @@ def cli_snooze(
     ),
 ) -> None:
     """Snooze a task until a date."""
-    from scout.action_items.snooze import snooze
+    from scout.action_items.snooze import _today, snooze
 
     _require_one_selector("snooze", subject, by_id)
 
@@ -81,6 +81,9 @@ def cli_snooze(
     # the data dir (path lives at <data_dir>/action-items/<file>.md). The
     # filename's date is used to pin which daily file to operate on.
     data_dir, date = _daily_target(path)
+    date = date or _today(data_dir)
+    if target_date <= date:
+        raise ActionItemError(f"--until: {target_date} must be after {date}")
 
     snooze(
         by_id=by_id,
