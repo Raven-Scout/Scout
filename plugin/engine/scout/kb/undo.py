@@ -67,10 +67,13 @@ _SHA = re.compile(r"[0-9a-f]{7,64}")
 # The record in the undo's commit message. ``taken-back``: the notes lost a change, which a run may not simply make
 # again. ``put-back``: only earlier undos were undone, so the notes have their change again. ``Scout-Undo-Of`` names
 # each earlier undo that this one undid; a sync may replay a commit under a new id, so a reader also looks at the note.
+# ``Scout-Undo-With`` names each other save taken back together with a rename or a merge of notes: what that one changed
+# in a note's links is told to later runs, and the rename's own link changes aren't.
 TRAILER = "Scout-Undo"
 TAKEN_BACK, PUT_BACK = "taken-back", "put-back"
 _KIND_LINE = re.compile(rf"^{TRAILER}: ({TAKEN_BACK}|{PUT_BACK})$", re.MULTILINE)
 _OF_LINE = re.compile(rf"^{TRAILER}-Of: ([0-9a-f]{{40,64}})$", re.MULTILINE)
+_WITH_LINE = re.compile(rf"^{TRAILER}-With: ([0-9a-f]{{40,64}})$", re.MULTILINE)
 _REASON_LINE = re.compile(rf"^{TRAILER}-Reason: (.+)$", re.MULTILINE)
 
 # What no undo can tell apart, said wherever one is previewed (the app's sheet says it in its own words).
@@ -628,6 +631,7 @@ class Trailers:
     kind: str
     of: tuple[str, ...] = ()
     reason: str | None = None
+    beside: tuple[str, ...] = ()  # the other saves taken back with a rename or a merge of notes
 
 
 def trailers(record: Trailers) -> str:
@@ -640,7 +644,8 @@ def read_trailers(message: str) -> Trailers | None:
     kind, reason = _KIND_LINE.search(message), _REASON_LINE.search(message)
     if kind is None:
         return None
-    return Trailers(kind[1], tuple(_OF_LINE.findall(message)), reason[1].strip() if reason else None)
+    said = reason[1].strip() if reason else None
+    return Trailers(kind[1], tuple(_OF_LINE.findall(message)), said, tuple(_WITH_LINE.findall(message)))
 
 
 def without_reason(message: str) -> str:
@@ -770,7 +775,8 @@ def undo(
         if out.ops and not out.refused:
             actions._sweep(vault, [op.path for op in out.ops], now=dt.datetime.now(dt.UTC))
             message = _message(out, _record(vault, out, reason))
-            if any(_joint(vault, sha) for sha in out.commits):  # so undoing this puts every link back too
-                message += f"\n{JOINT_TRAILER}: undo"
+            others = [sha for sha in out.commits if _joint(vault, sha) is None]
+            if len(others) < len(out.commits):  # so undoing this puts every link back too
+                message += "".join(f"\n{TRAILER}-With: {sha}" for sha in others) + f"\n{JOINT_TRAILER}: undo"
             out.commit = commit_ops(vault, out.ops, message, commit or da._default_commit)
     return out

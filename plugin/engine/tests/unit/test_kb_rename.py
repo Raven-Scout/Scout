@@ -960,6 +960,21 @@ def test_an_undone_rename_or_merge_names_its_notes_and_none_whose_links_changed(
     }
 
 
+def test_a_runs_link_edit_undone_together_with_a_rename_is_told(vault: Path) -> None:
+    from scout.kb.undone import undone
+
+    note, other = f"{KB}topics/links.md", f"{KB}topics/other.md"
+    put(vault, {note: "See [[demo]].\n", other: "See [[Sam Rivera]].\n"})
+    renamed = rename(vault, "Sam Rivera", "Samuel Rivera")
+    edit = put(vault, {note: "See [[projects/demo/demo|demo]].\n"}, "consolidation: links")
+    assert renamed.commit is not None and text(vault, other) != "See [[Sam Rivera]].\n"
+
+    assert ku.undo(vault, [renamed.commit, edit], env={}, commit=commit).undone
+
+    assert (text(vault, note), text(vault, other)) == ("See [[demo]].\n", "See [[Sam Rivera]].\n")
+    assert {(r.path, r.change) for r in undone(vault, "autonomous")} == {(SAM, "moved"), (note, "edited")}
+
+
 # ----- with notes that were imported -------------------------------------------------------------
 
 

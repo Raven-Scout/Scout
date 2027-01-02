@@ -14,7 +14,8 @@ goes to the review queue.
 itself undone (its trailer names the first undo), or the note holds every line the change added and none it removed. A
 note's own date fields (:data:`_STAMPS`) don't count, as every run changes them, and a change of nothing else is never
 listed. For a rename or a merge of notes (``scoutctl kb rename``, ``kb merge``) only the notes renamed or merged are
-listed: hundreds of others may have had nothing but a link changed. A change isn't listed either once its note is
+listed: hundreds of others may have had nothing but a link changed. A link another save had changed, taken back in the
+same undo, is listed. A change isn't listed either once its note is
 gone. A note renamed since is followed to its new path, and one merged into another to the note that took in its text.
 What an import of the owner's own notes had written is never listed: only the owner can import, so no run could make
 that change again.
@@ -114,6 +115,7 @@ class _UndoCommit:
     reason: str | None
     joint: bool  # it took back a rename or a merge of notes, links in other notes included
     key: str = ""  # names the undo in :data:`HIDDEN`
+    beside: tuple[str, ...] = ()  # with ``joint``: the saves it took back that were no rename or merge
 
 
 def _undo_commits(vault: Path) -> list[_UndoCommit]:
@@ -138,9 +140,8 @@ def _undo_commits(vault: Path) -> list[_UndoCommit]:
         if found is not None and parents:
             joint = f"\n{JOINT_TRAILER}: " in fields[3]
             key = key_of(fields[2], fields[3])
-            out.append(
-                _UndoCommit(fields[0].strip(), parents[0], fields[2], found.kind, found.of, found.reason, joint, key)
-            )
+            sha, at = fields[0].strip(), fields[2]
+            out.append(_UndoCommit(sha, parents[0], at, found.kind, found.of, found.reason, joint, key, found.beside))
     return out
 
 
@@ -288,6 +289,7 @@ class _Reading:
         self._renamed: dict[str, dict[str, str]] = {}
         self._joints: dict[str, list[str]] = {}
         self._steps: dict[str, tuple[str | None, list[str], list[str], list[str]]] = {}
+        self._apart: dict[str, frozenset[str]] = {}
 
     def is_file(self, rel: str) -> bool:
         path = self.vault / rel
@@ -345,6 +347,14 @@ class _Reading:
             )
         return self._steps[sha]
 
+    def edited_apart(self, undo: _UndoCommit) -> frozenset[str]:
+        """The files changed by the saves ``undo`` took back that were no rename or merge of notes."""
+        if undo.sha not in self._apart:
+            self._apart[undo.sha] = frozenset(
+                path for sha in undo.beside for _, sides in name_status(self.vault, sha) or [] for path in sides
+            )
+        return self._apart[undo.sha]
+
     def label(self, undo: _UndoCommit, change: _Change, here: str | None) -> Label:
         """The most private of the note's labels: before the undo, after it, and now (at ``here``)."""
         from scout.kb.delta import merge_labels
@@ -368,7 +378,8 @@ def _standing(reading: _Reading, undo: _UndoCommit, change: _Change) -> tuple[st
     if not _says_something(change, with_it, without) or _imported(change, with_it, without):
         return None
     if undo.joint and kind == "edited" and _only_links(with_it, without):
-        return None
+        if change.path not in reading.edited_apart(undo):
+            return None
     if kind == "added":
         here: str | None = change.left_at
     else:
