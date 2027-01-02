@@ -6,7 +6,7 @@ import Foundation
 
 /// One entry under "What changed": a finished result, or a timeline entry no result
 /// already covers.
-nonisolated struct LabChangeLine: Equatable, Sendable {
+nonisolated struct LabChangeLine: Hashable, Sendable {
     /// The engine's date or stamp (`2026-11-21`, `2026-11-21 01:11`, `2026-11-21T01:11`).
     let date: String?
     /// What happened, in words ("Study T3: …", "Research run: …").
@@ -17,6 +17,15 @@ nonisolated struct LabChangeLine: Equatable, Sendable {
     let verdict: String?
     /// The note it opens in the Knowledge Base, when it has one.
     let ref: String?
+    /// The whole of it, when the page holds more than `label` and `headline` say; nil when
+    /// they already say everything.
+    var full: LabChangeFull? = nil
+}
+
+/// An entry of "What changed" in full, shown in place of its shortened words.
+nonisolated struct LabChangeFull: Hashable, Sendable {
+    let label: String
+    let headline: String?
 }
 
 /// A piece of "What Scout believes now": a paragraph, or one item of a list. Research runs
@@ -111,7 +120,7 @@ nonisolated extension LabThreadModel {
     /// last; ties keep the results first, each in the engine's order.
     static func whatChanged(_ doc: LabThreadDocument) -> [LabChangeLine] {
         let runs = Set(doc.feed.filter { $0.kind == "run" }.map { moment($0.id) })
-        let results = doc.feed.map(changeLine)
+        let results = doc.feed.map { changeLine($0, in: doc) }
         let entries = doc.timeline
             .filter { !isHistory($0) && !runs.contains(moment($0.stamp)) }
             .map(changeLine)
@@ -134,6 +143,49 @@ nonisolated extension LabThreadModel {
         let headline = item.headline.trimmingCharacters(in: .whitespacesAndNewlines)
         return LabChangeLine(date: item.date, label: feedLabel(item), headline: headline.isEmpty ? nil : headline,
                              verdict: item.verdict, ref: item.ref)
+    }
+
+    /// A result with its whole text from elsewhere on the page. The engine cuts a result's
+    /// headline, and a run's title, to one sentence of at most 200 characters, and the page
+    /// carries the words they came from: a run's "Did" and "Found" lines, a question's answer,
+    /// an experiment's note. A study's are in its own note, which its label opens.
+    static func changeLine(_ item: LabFeedItem, in doc: LabThreadDocument) -> LabChangeLine {
+        var line = changeLine(item)
+        var title: String?
+        var finding: String?
+        switch item.kind {
+        case "run":
+            let entries = doc.timeline.filter { moment($0.stamp) == moment(item.id) }
+            title = entries.lazy.compactMap { LabFindings.bullet($0, "Did") }.first { saysMore($0, than: item.title) }
+            finding = entries.lazy.compactMap { LabFindings.bullet($0, "Found") }
+                .first { saysMore($0, than: item.headline) }
+        case "question":
+            finding = doc.answered.first { $0.qid == item.id }?.note
+        case "experiment":
+            finding = doc.experiments.first { $0.eid == item.id }?.note
+        default:
+            break
+        }
+        if let text = finding, !saysMore(text, than: item.headline) { finding = nil }
+        guard title != nil || finding != nil else { return line }
+        line.full = LabChangeFull(
+            label: title.map { kindLabel(kind: item.kind, id: item.id, title: $0) } ?? line.label,
+            headline: finding?.trimmingCharacters(in: .whitespacesAndNewlines) ?? line.headline)
+        return line
+    }
+
+    /// Whether `full` begins with `short` and goes on. The engine's short text has its Markdown
+    /// taken out, so only letters and digits are compared, with links reduced to their words.
+    static func saysMore(_ full: String, than short: String) -> Bool {
+        let whole = comparable(full), part = comparable(short)
+        return !part.isEmpty && whole.count > part.count && whole.starts(with: part)
+    }
+
+    private static func comparable(_ text: String) -> [Unicode.Scalar] {
+        text.replacingOccurrences(of: #"\[\[[^\]|]*\|([^\]]*)\]\]"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"\[\[([^\]]*)\]\]"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
     }
 
     /// A timeline entry in words. A research run's says what it did, then what it found.

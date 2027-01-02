@@ -397,13 +397,15 @@ struct LabThreadView: View {
                 ForEach(Array(doc.inProgress.enumerated()), id: \.offset) { _, r in
                     LabRunningRow(item: r, open: open)
                 }
-                ForEach(Array(split.shown.enumerated()), id: \.offset) { _, line in
+                // Keyed by the entry, so one opened with "Show more" stays the open one
+                // when a new entry arrives above it. `whatChanged` lists each once.
+                ForEach(split.shown, id: \.self) { line in
                     LabChangeRow(line: line, now: now, open: open)
                 }
                 if !split.older.isEmpty {
                     LabDisclosure(title: "\(split.older.count) \(LabThreadCopy.older)", isOpen: $showsOlderChanges)
                     if showsOlderChanges {
-                        ForEach(Array(split.older.enumerated()), id: \.offset) { _, line in
+                        ForEach(split.older, id: \.self) { line in
                             LabChangeRow(line: line, now: now, open: open)
                         }
                     }
@@ -513,6 +515,8 @@ nonisolated enum LabThreadCopy {
     static let experiments = "Experiments"
     static let talk = "Talk to Scout"
     static let older = "older"
+    static let showMore = "Show more"
+    static let showLess = "Show less"
     static let more = "More actions"
     static let moreHelp = "Pause, resume, close or reopen this thread"
     static let backToList = "Back to the list"
