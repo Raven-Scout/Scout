@@ -643,6 +643,14 @@ def _deny_telegram_inbound(form: str) -> str:
     )
 
 
+def _deny_session_briefs(form: str) -> str:
+    return (
+        f"{MARK} A scheduled run doesn't change {form} (.scout-state/session-briefs/): they go into the owner's own "
+        "sessions as context, so only the owner writes them, with `scoutctl briefs`. If one is out of date, say so "
+        "in the run notes."
+    )
+
+
 def _deny_agent_text(form: str) -> str:
     return (
         f"{MARK} A scheduled run doesn't read or change {form} (.scout-inbox/agents/): what the owner's agents "
@@ -821,6 +829,7 @@ def _deny_skip_form(form: str) -> str:
         hp.DELEGATE_STATE: _deny_delegate_state,
         hp.TELEGRAM_INBOUND: _deny_telegram_inbound,
         hp.TITLE_REWRITES: _deny_title_rewrites,
+        hp.SESSION_BRIEFS: _deny_session_briefs,
         hp.AGENT_TEXT: _deny_agent_text,
         hp.AGENT_NOTES: _deny_agent_notes,
         hp.UNACCEPTED_NOTES: _deny_unaccepted,

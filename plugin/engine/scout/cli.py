@@ -66,20 +66,36 @@ class _ScoutGroup(TyperGroup):
 
 
 class _ScoutctlApp(typer.Typer):
-    """The root app, which builds only the command group the command line names.
+    """The root app, which builds only the commands the command line needs.
 
-    Typer builds every command's parser before it reads the arguments, about 50 ms for all of them, and an
-    agent's every ``scoutctl kb`` lookup is a fresh process. Only a call from the command line that starts with a
-    group's name is narrowed, in a copy: this app keeps every command, for whatever else reads it.
+    Typer builds every command's parser before it reads the arguments, most of the time a short command takes, and an
+    agent's every ``scoutctl kb`` lookup is a fresh process. Only a call from the command line is narrowed, in a copy:
+    this app keeps every command, for whatever else reads it. One that starts with a group's or a command's name
+    builds that one, and ``scoutctl --help`` or a bare ``scoutctl`` lists the groups without building what is in them.
     """
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        groups = [g for g in self.registered_groups if g.name is not None and [g.name] == sys.argv[1:2]]
-        if args or kwargs or len(groups) != 1:
+        if args or kwargs:
             return super().__call__(*args, **kwargs)
+        first = sys.argv[1:2]
+        groups = [g for g in self.registered_groups if g.name is not None and [g.name] == first]
+        commands = [c for c in self.registered_commands if c.name is not None and [c.name] == first]
+        if sys.argv[1:] in ([], ["--help"]):
+            groups = [_listed_only(g) for g in self.registered_groups]
+            commands = self.registered_commands
+        elif len(groups) + len(commands) != 1:
+            return super().__call__()
         only = typer.Typer()
-        only.__dict__.update(self.__dict__, registered_groups=groups, registered_commands=[])
+        only.__dict__.update(self.__dict__, registered_groups=groups, registered_commands=commands)
         return only()
+
+
+def _listed_only(group: typer.models.TyperInfo) -> typer.models.TyperInfo:
+    """``group`` without its commands: enough for the line it has in a list of commands."""
+    bare = typer.Typer()
+    if group.typer_instance is not None:
+        bare.__dict__.update(group.typer_instance.__dict__, registered_groups=[], registered_commands=[])
+    return typer.models.TyperInfo(**{**group.__dict__, "typer_instance": bare})
 
 
 app = _ScoutctlApp(
@@ -114,7 +130,7 @@ def _root(
     pass
 
 
-@app.command()
+@app.command("version")
 def version() -> None:
     """Print the engine version."""
     print(__version__)
@@ -1690,6 +1706,14 @@ def hook_shared_read_record() -> None:
     from scout.hooks.shared_read_record import main as shared_read_record_main
 
     raise typer.Exit(shared_read_record_main())
+
+
+@hook_app.command("session-brief")
+def hook_session_brief() -> None:
+    """UserPromptSubmit and SessionStart hook: give a session about a client or project the owner's brief for it."""
+    from scout.hooks.session_brief import main as session_brief_main
+
+    raise typer.Exit(session_brief_main())
 
 
 @hook_app.command("outbound-gate")
@@ -9355,6 +9379,122 @@ def vault_maintenance_cmd(
         raise typer.Exit(1)
 
 
+# Short pages the owner keeps for sessions about a client or project (scout.session_briefs).
+briefs_app = typer.Typer(help="Session briefs: what an interactive session about a client or project starts with.")
+app.add_typer(briefs_app, name="briefs")
+
+
+def _briefs_vault() -> Path:
+    import os
+
+    from scout.kb.locate import locate_vault
+
+    found = locate_vault(os.environ, None)
+    if found.vault is None:
+        typer.echo(f"scoutctl briefs: {found.reason}", err=True)
+        raise typer.Exit(1)
+    return found.vault
+
+
+@briefs_app.command("add")
+def briefs_add(
+    file: Path = typer.Argument(..., help="The Markdown file."),
+    words: list[str] | None = typer.Option(
+        None, "--for", help="A name that says a prompt is about it; repeat for more. Or `for: [Acme]` in the file."
+    ),
+    folders: list[str] | None = typer.Option(
+        None, "--folder", help="A folder name, like acme-app: sessions working in one get the brief too."
+    ),
+    name: str | None = typer.Option(None, "--name", help="What to call it. Default: the file's name."),
+    replace: bool = typer.Option(False, "--replace", help="Replace the brief of that name."),
+) -> None:
+    """Keep a brief: sessions whose prompt names its subject start with it, once each."""
+    from scout import session_briefs
+
+    vault = _briefs_vault()
+    try:
+        raw = file.read_text(encoding="utf-8")
+        if words or folders:
+            raw = session_briefs.with_settings(raw, words or [], folders or [])
+        brief = session_briefs.add(vault, name or file.stem, raw, replace=replace)
+    except (session_briefs.BriefError, OSError, UnicodeDecodeError) as exc:
+        typer.echo(f"scoutctl briefs: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"Kept {brief.name}: sessions that name {' or '.join(brief.words or brief.folders)} get it.")
+    for note in brief.notes():
+        if not (vault / note).is_file():
+            typer.echo(f"  {note} isn't in the vault", err=True)
+
+
+@briefs_app.command("list")
+def briefs_list(as_json: bool = typer.Option(False, "--json", help="Print JSON.")) -> None:
+    """The briefs, what each one matches, how many sessions got it, and any that can't be used."""
+    import json
+
+    from scout import session_briefs
+
+    vault = _briefs_vault()
+    briefs, problems = session_briefs.load(vault)
+    got = session_briefs.sessions(vault)
+    missing = {b.name: [n for n in b.notes() if not (vault / n).is_file()] for b in briefs}
+    rows = [
+        {
+            "name": b.name,
+            "for": list(b.words),
+            "folders": list(b.folders),
+            "characters": len(b.text),
+            "sessions": got.get(b.name, 0),
+            "missing_notes": missing[b.name],
+        }
+        for b in briefs
+    ]
+    if as_json:
+        typer.echo(json.dumps({"schema_version": 1, "briefs": rows, "problems": problems}))
+        return
+    if not rows and not problems:
+        typer.echo("No session briefs. `scoutctl briefs add <file>` keeps one.")
+    for b in briefs:
+        where = f"; in folder {', '.join(b.folders)}" if b.folders else ""
+        given = count(got.get(b.name, 0), "session")
+        typer.echo(f"{b.name}: {', '.join(b.words) or '-'}{where}; given to {given}")
+        for note in missing[b.name]:
+            typer.echo(f"  {note} isn't in the vault")
+    for name, why in problems.items():
+        typer.echo(f"{name}: not used, {why}")
+
+
+@briefs_app.command("remove")
+def briefs_remove(name: str = typer.Argument(..., help="The brief's name, as `briefs list` shows it.")) -> None:
+    """Take a brief away. The notes it names stay."""
+    from scout import session_briefs
+
+    try:
+        session_briefs.remove(_briefs_vault(), name)
+    except (session_briefs.BriefError, OSError) as exc:
+        typer.echo(f"scoutctl briefs: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"Removed {name}.")
+
+
+@briefs_app.command("try")
+def briefs_try(
+    prompt: str = typer.Argument(..., help="A prompt you might start a session with."),
+    folder: Path | None = typer.Option(None, "--folder", help="The folder that session would work in."),
+) -> None:
+    """Print exactly what a session starting with this prompt would be given. Records nothing."""
+    from scout import session_briefs
+    from scout.hooks.session_brief import _scoutctl
+
+    vault = _briefs_vault()
+    briefs, _ = session_briefs.load(vault)
+    where = str(folder.expanduser().absolute()) if folder else None
+    found = session_briefs.match(briefs, prompt, where)
+    if not found:
+        typer.echo("Nothing: no brief is for this prompt.")
+        return
+    typer.echo(session_briefs.render(vault, found[: session_briefs.MAX_HANDED], _scoutctl(), where))
+
+
 # A vault in one file, and that file back as a vault on another computer (scout.backup).
 backup_app = typer.Typer(help="Back up your Scout folder to one file, and restore it on another computer.")
 app.add_typer(backup_app, name="backup")
@@ -9582,7 +9722,7 @@ def config_set_auto_update_cmd(
     typer.echo(f"auto_update: {state} (channel: {payload['channel']}) — {verdict}")
 
 
-@app.command()
+@app.command("tui")
 def tui() -> None:
     """Launch the Textual action-items TUI."""
     try:

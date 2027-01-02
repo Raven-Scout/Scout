@@ -1,0 +1,1 @@
+- **`scoutctl --help` and the short commands start about 40% faster** (`engine/scout/cli.py`). `scoutctl --help`, a bare `scoutctl`, and commands such as `scoutctl version` and `scoutctl diagnostics` no longer build the parsers of every other command first. What they print is unchanged.

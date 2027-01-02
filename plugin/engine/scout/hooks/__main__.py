@@ -27,6 +27,7 @@ HOOKS = {
     "front-page-reads": "scout.hooks.front_page_reads",
     "outbound-gate": "scout.hooks.outbound_gate",
     "shared-read-record": "scout.hooks.shared_read_record",
+    "session-brief": "scout.hooks.session_brief",
     # Codex CLI's and Gemini CLI's one pre-tool hook (spec §8.5): `pre-tool --agent-runtime <id>`.
     "pre-tool": "scout.hooks.pre_tool",
     # Not in hooks.json since #72 (the session-tool-log Stop hook replays the transcript once instead), but

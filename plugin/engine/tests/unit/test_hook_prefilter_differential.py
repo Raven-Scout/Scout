@@ -2248,7 +2248,7 @@ def test_each_entry_names_its_filter_and_the_hook_it_may_start() -> None:
     filters = [
         line[:-1] for line in script.splitlines() if line.endswith(")") and line[:1].isalpha() and " " not in line
     ]
-    assert sorted(filters) == sorted([*ENTRIES, "print-bash-pattern", "print-outbound-patterns"])
+    assert sorted(filters) == sorted([*ENTRIES, "session-brief", "print-bash-pattern", "print-outbound-patterns"])
 
 
 def test_the_script_ships_inside_the_plugin_and_is_executable() -> None:

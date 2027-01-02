@@ -1241,6 +1241,7 @@ EXTERNAL: dict[str, str] = {
     "CLAUDE_CODE_PLUGIN_CACHE_DIR": "Where Claude Code keeps its plugins (else `~/.claude/plugins`): protected.",
     "CLAUDE_CODE_PLUGIN_DIRS": "Folders Claude Code loads plugins from: a run can't write to them.",
     "CLAUDE_CODE_PLUGIN_SEED_DIR": "Folders Claude Code takes ready-made plugins from: a run can't write to them.",
+    "CLAUDE_CODE_REMOTE": "`true` in a Claude Code cloud session, which gets no session brief.",
     "CLAUDE_CONFIG_DIR": "Where Claude Code keeps its config, transcripts and shell snapshots; else `~/.claude`.",
     "CLAUDE_PLUGIN_ROOT": (
         "The plugin folder Claude Code runs Scout's hooks from: the run gates protect it as engine code, and a "

@@ -83,7 +83,7 @@ def _call_app(argv: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.C
     return int(exc.value.code or 0), out.out + out.err
 
 
-def test_the_command_line_builds_only_the_group_it_names(
+def test_the_command_line_builds_only_the_commands_it_needs(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     built: list[int] = []
@@ -91,11 +91,15 @@ def test_the_command_line_builds_only_the_group_it_names(
     monkeypatch.setattr(typer.main, "get_command_from_info", lambda *a, **k: built.append(1) or real(*a, **k))
     groups = list(cli.app.registered_groups)
 
-    assert _call_app(["kb", "--help"], monkeypatch, capsys)[0] == 0
-    one = len(built)
-    built.clear()
-    assert _call_app(["--help"], monkeypatch, capsys)[0] == 0
-    assert 0 < one < len(built) / 3
+    def count(*argv: str) -> int:
+        built.clear()
+        assert _call_app(list(argv), monkeypatch, capsys)[0] == 0
+        return len(built)
+
+    whole = count("--version")
+    assert 0 < count("kb", "--help") < whole / 3
+    assert count("version") == 1
+    assert count("--help") < whole / 3
     assert cli.app.registered_groups == groups  # the app itself keeps every command
 
 
@@ -111,6 +115,11 @@ def test_the_command_line_builds_only_the_group_it_names(
         ["manifest", "show"],
         ["nope"],
         ["lab", "--help"],
+        ["version"],
+        ["version", "--help"],
+        ["tui", "--nope"],
+        ["--help"],
+        ["--version"],
         [],
     ],
     ids=lambda a: " ".join(a) or "no arguments",
