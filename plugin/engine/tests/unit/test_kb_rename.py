@@ -958,3 +958,108 @@ def test_an_undone_rename_or_merge_names_its_notes_and_none_whose_links_changed(
     assert {(r.path, r.change) for r in undone(vault, "autonomous") if r.commit.startswith(made.commit or "-")} == {
         (SAM, "moved")
     }
+
+
+# ----- with notes that were imported -------------------------------------------------------------
+
+
+def test_a_merged_import_is_not_brought_in_again(vault: Path, tmp_path: Path) -> None:
+    from scout.kb import import_notes as im
+
+    (vault / "scout-config.yaml").write_text("timezone: UTC\n")
+    git(vault, "add", "-A")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "work: x")
+    folder = tmp_path / "Notes"
+    folder.mkdir()
+    for name in ("Kim Frost", "Kimberly Frost", "K Frost"):
+        (folder / f"{name}.md").write_text(f"# {name}\n\nAbout {name}.\n")
+    im.apply(im.plan_import(vault, folder), env={}, commit=commit)
+    into = f"{KB}personal/imported/notes/"
+    # a chain: the second is merged into the third, and that into the first
+    merge(vault, f"{into}Kimberly Frost.md", f"{into}K Frost.md")
+    last = merge(vault, f"{into}K Frost.md", f"{into}Kim Frost.md")
+    plan = im.plan_import(vault, folder)
+    assert not plan.writes and plan.edited == [f"{into}Kim Frost.md"] and not plan.gone
+    merged = text(vault, f"{into}Kim Frost.md")
+    assert "About K Frost." in merged and "About Kimberly Frost." in merged and "import_sha256" in merged
+    assert "imported_from: K Frost.md" not in merged
+    undo(vault, last)
+    plan = im.plan_import(vault, folder)
+    assert not plan.writes and plan.edited == [f"{into}K Frost.md"]
+
+
+def test_merging_copies_of_two_imported_folders(vault: Path, tmp_path: Path) -> None:
+    from scout.kb import import_notes as im
+
+    (vault / "scout-config.yaml").write_text("timezone: UTC\n")
+    git(vault, "add", "-A")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "work: x")
+    apple, notes = tmp_path / "Apple", tmp_path / "Notes"
+    for folder, names in ((apple, ("Kim Frost", "Pears")), (notes, ("K Frost", "Plums"))):
+        folder.mkdir()
+        for name in names:
+            (folder / f"{name}.md").write_text(f"# {name}\n\nAbout {name}.\n")
+        im.apply(im.plan_import(vault, folder), env={}, commit=commit)
+    into = f"{KB}personal/imported/"
+    kept = f"{into}apple/Kim Frost.md"
+    merge(vault, f"{into}notes/K Frost.md", kept)
+    (notes / "Fresh.md").write_text("New.\n")
+    (apple / "K Frost.md").write_text("Another K Frost.\n")
+    plan = im.plan_import(vault, notes)
+    assert [w.path for w in plan.writes] == [f"{into}notes/Fresh.md"] and plan.edited == [kept] and not plan.gone
+    plan = im.plan_import(vault, apple)
+    assert [w.source for w in plan.writes] == ["K Frost.md"] and plan.edited == [kept] and not plan.gone
+    # A field the owner broke since doesn't bring the merged note back.
+    for broken in ("bad: [x", "due: 2026-02-30", "- x"):
+        was = text(vault, kept)
+        (vault / kept).write_text(was.replace("---\n", f"---\n{broken}\n", 1))
+        assert [w.source for w in im.plan_import(vault, notes).writes] == ["Fresh.md"], broken
+        (vault / kept).write_text(was)
+    (vault / kept).write_text(was.replace("also_imported:\n", "also_imported:\n# from the other folder\n", 1))
+    assert "# from the" in text(vault, kept) and [w.source for w in im.plan_import(vault, notes).writes] == ["Fresh.md"]
+    (vault / kept).write_text(was)
+    # The other folder moves: the merged note is still known, now and at the imports after that.
+    now = tmp_path / "moved" / "Stuff"
+    now.parent.mkdir()
+    notes.rename(now)
+    plan = im.plan_import(vault, now, name="notes", moved=True)
+    assert [w.source for w in plan.new] == ["Fresh.md"] and plan.edited == [kept]
+    im.apply(plan, env={}, commit=commit)
+    plan = im.plan_import(vault, now)
+    assert not plan.writes and plan.edited == [kept]
+
+
+def test_a_merged_note_doesnt_get_the_earlier_ids_of_the_copy_it_went_into(vault: Path, tmp_path: Path) -> None:
+    from scout.kb import import_notes as im
+
+    (vault / "scout-config.yaml").write_text("timezone: UTC\n")
+    git(vault, "add", "-A")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "work: x")
+    apple, notes = tmp_path / "Apple", tmp_path / "Notes"
+    for folder, names in ((apple, ("Lake", "Pears", "Trees")), (notes, ("Kiwi", "Plums"))):
+        folder.mkdir()
+        for name in names:
+            (folder / f"{name}.md").write_text(f"About {name}.\n")
+        im.apply(im.plan_import(vault, folder), env={}, commit=commit)
+    into = f"{KB}personal/imported/"
+    (vault / f"{into}apple/Lake.md").write_text(text(vault, f"{into}apple/Lake.md") + "Mine.\n")
+    git(vault, "-c", "commit.gpgsign=false", "commit", "-qam", "work: x")
+    now = tmp_path / "moved" / "Apple"
+    now.parent.mkdir()
+    apple.rename(now)
+    im.apply(im.plan_import(vault, now, name="apple", moved=True), env={}, commit=commit)
+    merge(vault, f"{into}notes/Kiwi.md", f"{into}apple/Pears.md")
+    (notes / "Lake.md").write_text("Another lake.\n")
+    plan = im.plan_import(vault, notes)
+    assert [w.source for w in plan.new] == ["Lake.md"] and plan.edited == [f"{into}apple/Pears.md"]
+
+
+def test_only_links_that_change_are_counted(vault: Path) -> None:
+    other = f"{KB}topics/x.md"
+    put(vault, {other: "[[Sam]] and [[sam-rivera]]\n"})
+    change = kr.plan_rename(vault, "Sam Rivera", "Samuel Rivers")
+    (row,) = [f for f in change.files if f.path == other]
+    assert row.diff is not None and "+[[Sam]] and [[samuel-rivers]]" in row.diff
+    before = change.links
+    put(vault, {other: "[[Sam]] and [[Sam]] and [[sam-rivera]]\n"})
+    assert kr.plan_rename(vault, "Sam Rivera", "Samuel Rivers").links == before

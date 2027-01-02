@@ -45,7 +45,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +65,8 @@ MAX_ATTACHMENT_BYTES = 10_000_000
 ATTACHMENTS = frozenset(
     ".avif .bmp .gif .heic .jpeg .jpg .png .svg .webp .pdf .flac .m4a .mp3 .ogg .wav .webm .mov .mp4".split()
 )
+# On a copy that `kb merge` put another copy into: "<import_id> <imported_from>" of each one it took in.
+ALSO_IMPORTED = "also_imported"
 BATCH = 1000  # files in one commit, which its checks must get through in time
 _SKIP_DIRS = frozenset({"node_modules"})  # and every dot-folder (.obsidian, .trash, .git)
 # Left out unless the owner names them; the keys are the preview's words.
@@ -129,6 +131,7 @@ class Copy:
     opened: frozenset[str] = frozenset()  # the names it was given that aren't private words
     kept: frozenset[str] = frozenset()  # and those in its header that are
     was: frozenset[str] = frozenset()  # the ids its folder had before it moved
+    merged: bool = False  # `kb merge` put it into another copy, the one at ``path``
 
 
 @dataclass
@@ -352,9 +355,43 @@ def _note_copy(note: Note, path: str, opened: frozenset[str], import_id: str, wa
     return _sealed(header, body), done
 
 
+def copies_of(path: str, data: bytes) -> list[Copy]:
+    """The copy a vault note is, and those `kb merge` put into it; empty when no import wrote it."""
+    first = _copy_of(path, data)
+    if first is None:
+        return []
+    out = [first]
+    if not first.intact:
+        for entry in _also(data):
+            import_id, _, source = entry.partition(" ")
+            if source:
+                out.append(replace(first, source=source, import_id=import_id, was=frozenset(), merged=True))
+    return out
+
+
+def _also(data: bytes) -> list[str]:
+    """The entries of :data:`ALSO_IMPORTED`, also when another field no longer parses."""
+    text = data.decode("utf-8", "replace")
+    try:
+        header = load_frontmatter_yaml("\n".join(frontmatter_block(text.split("\n")) or []))
+        if isinstance(header, dict):
+            entries = header.get(ALSO_IMPORTED)
+            return [str(e) for e in entries] if isinstance(entries, list) else []
+    except (yaml.YAMLError, ValueError):
+        pass
+    found = re.search(rf"^{ALSO_IMPORTED}:.*(?:\n(?:[ \t#-].*)?)*", text, re.MULTILINE)
+    lines = found[0].split("\n") if found else []
+    lines = lines[: next((i for i, line in enumerate(lines) if line.startswith("---")), None)]
+    try:
+        entries = load_frontmatter_yaml("\n".join(lines)).get(ALSO_IMPORTED)
+    except (yaml.YAMLError, ValueError, AttributeError):
+        entries = [line.strip(" \t-'\"") for line in lines[1:]]
+    return [str(e) for e in entries] if isinstance(entries, list) else []
+
+
 def _copy_of(path: str, data: bytes) -> Copy | None:
     """The copy a vault note is, or None when no import wrote it."""
-    if b"\nimport_id:" not in data[:4096]:
+    if b"\nimport_id:" not in data[:65536]:
         return None
     text = data.decode("utf-8", errors="replace")
     block = frontmatter_block(text.split("\n"))
@@ -525,8 +562,8 @@ def _vault_notes(vault: Path) -> tuple[dict[str, tuple[str, bool]], list[Copy], 
             data = (vault / rel).read_bytes()
         except OSError:
             continue
-        if copy := _copy_of(rel, data):
-            copies.append(copy)
+        if found := copies_of(rel, data):
+            copies += found
         else:
             notes[rel] = (data.decode("utf-8", errors="replace"), label.visibility == "private")
     return notes, copies, policy
@@ -538,10 +575,10 @@ def _pick_name(folder: Path, name: str | None, import_id: str, copies: Sequence[
     held: dict[str, Counter[str]] = {}  # name -> how many copies it has of each folder
     for c in copies:
         if c.path.startswith(top):
-            held.setdefault(c.path[len(top) :].split("/")[0], Counter())[c.import_id] += 1
+            held.setdefault(c.path[len(top) :].split("/")[0], Counter())[c.import_id] += not c.merged
     # Most of its copies first, then the fewest of other folders: the owner may have moved some into another import's.
     before = sorted(
-        (n for n, ids in held.items() if import_id in ids),
+        (n for n, ids in held.items() if ids[import_id]),
         key=lambda n: (-held[n][import_id], held[n].total(), n),
     )
     if name is not None and not _NAME.fullmatch(name):
@@ -573,7 +610,7 @@ def _former_ids(copies: Sequence[Copy], into: str, import_id: str) -> frozenset[
     for c in copies:
         if c.path.startswith(top):
             name = c.path[len(top) :].split("/")[0]
-            where.setdefault(c.import_id, Counter())[top + name] += 1
+            where.setdefault(c.import_id, Counter())[top + name] += not c.merged
     here = {i for i, n in where.items() if all(n[into] > n[other] for other in n if other != into) and n[into]}
     # What another folder's copies say it was stays that folder's.
     here -= {i for c in copies if c.import_id not in here | {import_id} for i in c.was}
@@ -605,6 +642,7 @@ def plan_import(
     notes, others, plan.with_key = _read_folder(folder, exclude, include, left)
     plan.notes = len(notes)
     ours: dict[str, Copy] = {}
+    copies = sorted(copies, key=lambda c: c.merged)  # a note's own copy first, should the owner have put one back
     for c in copies:
         if c.import_id == import_id:
             ours.setdefault(c.source, c)
@@ -637,15 +675,18 @@ def plan_import(
         if before == data and held.path == path:
             same.append(path)
         elif not held.intact:
-            plan.edited.append(held.path)
+            if held.path not in plan.edited:  # two notes merged into one copy
+                plan.edited.append(held.path)
         elif held.path == path:
             plan.changed.append(Write(path, data, rel, before))
         else:
             plan.changed.append(Write(path, data, rel, _bytes_at(vault, path), replaces=held.path))
     out = {rel for rels in plan.left_out.values() for rel in rels}
-    plan.gone = sorted(c.path for src, c in ours.items() if src not in notes and src not in out)
+    edited = set(plan.edited)  # a merged copy may have one note that comes in still, and one that doesn't
+    gone = {c.path for src, c in ours.items() if src not in notes and src not in out}
+    plan.gone = sorted(gone - edited)
     # A note imported before and left out now (a key was added, an --exclude): its copy stays, and is named too.
-    plan.gone += sorted(c.path for src, c in ours.items() if src in out)
+    plan.gone += sorted({c.path for src, c in ours.items() if src in out} - edited - gone)
     plan.protected = sorted(
         {_words(n): n for n in plan.protected}.values(), key=lambda n: (len(n.split()), n.casefold())
     )

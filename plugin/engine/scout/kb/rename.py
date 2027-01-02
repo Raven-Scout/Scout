@@ -44,6 +44,7 @@ from scout.changes import actions
 from scout.changes.actions import _Op
 from scout.changes.scan import BRAIN_FILES, is_overlay_path
 from scout.kb import edit, undo
+from scout.kb.import_notes import ALSO_IMPORTED
 from scout.kb.name_uses import (
     KB,
     NameIndex,
@@ -458,15 +459,27 @@ def _is_self(entry: Any, names: Sequence[str]) -> bool:
     return target in names
 
 
+def _copied_from(fields: Mapping[str, Any]) -> str | None:
+    """Which note of which folder an imported copy is, as :data:`ALSO_IMPORTED` lists it."""
+    folder, source = fields.get("import_id"), fields.get("imported_from")
+    return f"{folder} {source}" if isinstance(folder, str) and isinstance(source, str) else None
+
+
 def _joined(into: str, away: str, away_text: str, into_text: str, away_name: str, own: Sequence[str]) -> str:
     """The text of ``into`` with everything ``away`` says added. ``own``: the kept note's name, file name and paths."""
     mine, theirs = _properties(into_text), _properties(away_text)
     text = into_text
     kept: list[str] = []  # raw frontmatter of ``away`` the kept note's fields can't hold
+    copy = _copied_from(theirs) if _copied_from(mine) else None
+    if copy:  # both came in with `kb import`: without this, the next import would bring the merged one back
+        text = _extend(into, text, ALSO_IMPORTED, [copy])
+        mine = _properties(text)
     for key, raw in _chunks(away_text):
         if key is None:
             if raw.strip():
                 kept.append(raw)
+            continue
+        if copy and key in ("imported_from", "import_id", "import_was", "import_sha256") and not _comment(raw):
             continue
         if key in _PROTECTIVE or key in _NAMING:  # the label and the aliases are worked out apart
             if _comment(raw):
@@ -621,6 +634,18 @@ def _yaml_scalar(value: str) -> str:
     return line.strip()[1:-1]
 
 
+def _reworded(to: _To, rel: str, text: str, use: Use) -> str:
+    """What the ``use`` in ``text`` says for the new name."""
+    was = text[use.start : use.end]
+    if use.kind == "link":
+        return _new_link(to, was, use.target)
+    if use.kind == "path":
+        return _new_path(to, rel, was)
+    if use.kind == "marker":
+        return to.stems[1]
+    return _yaml_scalar(_new_target(to, use.target))
+
+
 def _rewrite(to: _To, rel: str, text: str, found: Sequence[Use]) -> str:
     """``text`` with each certain use changed. In the frontmatter the result must read back with only the names
     changed, else the file is refused."""
@@ -633,15 +658,7 @@ def _rewrite(to: _To, rel: str, text: str, found: Sequence[Use]) -> str:
         ) from e
     want = Counter(before)
     for use in sorted((u for u in found if u.certain), key=lambda u: -u.start):
-        was = text[use.start : use.end]
-        if use.kind == "link":
-            new = _new_link(to, was, use.target)
-        elif use.kind == "path":
-            new = _new_path(to, rel, was)
-        elif use.kind == "marker":
-            new = to.stems[1]
-        else:
-            new = _yaml_scalar(_new_target(to, use.target))
+        new = _reworded(to, rel, text, use)
         if use.kind == "link" and use.start < end and "'" in new and _in_single_quotes(text, use.start):
             new = new.replace("'", "''")
         text = text[: use.start] + new + text[use.end :]
@@ -720,7 +737,8 @@ def _work_out(vault: _Vault, change: Change, build: Callable[[str, str | None], 
             left[rel] = "it isn't in the vault's history, so this couldn't be undone there"
         else:
             new_texts[rel] = _rewrite(to, rel, text, found)
-            change.links += len(found)
+            # A link by an alias the note keeps stays as it is written.
+            change.links += sum(_reworded(to, rel, text, u) != text[u.start : u.end] for u in found)
     text = build(new_texts[change.old] or "", new_texts.get(change.new) if change.new != change.old else None)
     sources = [vault.labels[rel] for rel in sorted(ends)]
     text = _keep_closed(vault, change.new, text, sources)
