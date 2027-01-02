@@ -29,13 +29,17 @@ two sources disagree, it shows you both and asks.
    allow it. **Install…** gets Apple's free developer tools, which can take a while; Scout waits for them. When all three
    have a tick (press **Re-check** if one doesn't change), choose **Install engine**, wait for it to finish, and choose
    **Continue**.
-4. **About you.** Enter your name and email and check the time zone. Leave the spending limits as they are: they're
+4. **A first look.** This one is optional: choose **Continue** to skip it. To see what Scout can find in your recent
+   Claude Code sessions, code projects and notes, tick **Let Scout read these on this Mac** and choose **Show what Scout
+   finds**. The list goes to Claude only if you choose **Send these to Claude**, or leave **Start my Scout folder with
+   this list** ticked: Claude then gets it when Scout first runs.
+5. **About you.** Enter your name and email and check the time zone. Leave the spending limits as they are: they're
    Scout's own estimates, there to stop it using too much of your plan.
-5. **Connectors.** Untick anything Scout shouldn't read. If a tool says "Not connected yet", choose **Connect your
+6. **Connectors.** Untick anything Scout shouldn't read. If a tool says "Not connected yet", choose **Connect your
    tools…**, turn it on in your browser, then come back: Scout looks again. If Slack is ticked, Scout asks for your
    Slack member ID: in Slack, open your profile, choose **⋮**, then **Copy member ID**. Choose **Create Scout folder**,
    then **Continue**.
-6. **Done.** Choose **Run your first briefing now**, then **Open Scout**. The briefing works in the background.
+7. **Done.** Choose **Run your first briefing now**, then **Open Scout**. The briefing works in the background.
 
 The first briefing can take a while. When it's done, your list is under **Action Items**.
 
