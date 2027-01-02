@@ -502,6 +502,23 @@ def test_install_all_on_linux_uses_cron(monkeypatch: pytest.MonkeyPatch) -> None
     assert calls == ["install", "uninstall"]
 
 
+@pytest.mark.parametrize("flags", [[], ["--uninstall"]])
+def test_install_all_on_linux_says_why_the_crontab_was_left_alone(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    from scout.scripts.install_cron import CrontabApplyError
+
+    def boom(**_kwargs: object) -> None:
+        raise CrontabApplyError("could not read your crontab, so it was left as it is")
+
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    monkeypatch.setattr("scout.scripts.install_cron.install_cron", boom)
+    monkeypatch.setattr("scout.scripts.install_cron.uninstall_cron", boom)
+    result = runner.invoke(cli.app, ["schedule", "install-all", *flags])
+    assert result.exit_code == 1
+    assert "could not read your crontab, so it was left as it is" in result.output
+
+
 def test_install_all_rejects_unsupported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("platform.system", lambda: "Windows")
     result = runner.invoke(cli.app, ["schedule", "install-all"])
@@ -904,6 +921,8 @@ def test_bootstrap_upgrade_reads_existing_config(vault: Path, monkeypatch: pytes
 
         return R()
 
+    # An upgrade goes by this computer, not by the file's `platform:` (test_bootstrap_degraded has the other cases).
+    monkeypatch.setattr("scout.scripts.bootstrap.platform.system", lambda: "Linux")
     monkeypatch.setattr("scout.scripts.bootstrap.upgrade", fake_upgrade)
 
     # --skip-claude is deprecated: still accepted, ignored, with a note (spec 2026-11-13 §8.9).

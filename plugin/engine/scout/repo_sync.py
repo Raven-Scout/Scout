@@ -96,6 +96,7 @@ from scout.kb.privacy import (
     Policy,
     classify,
     decode_head,
+    ignored_protections,
     load_config_yaml,
     load_policy,
     policy_from_overlay,
@@ -315,17 +316,39 @@ def _host_matches(folded_path: str, entry: str) -> bool:
     return folded_path == entry or folded_path.startswith(entry + "/")
 
 
+# Copies of key files, whatever editors, sync tools and people add to the name (`.bak`, `~`, `.swp`, ` copy`, `(1)`, a
+# dot or `#` in front), and other files that only ever hold keys. Matched on the folded name.
+_KEY_COPY = re.compile(
+    r"[.#~]*\.(?:mcp|credentials)\b.*\.json.*"
+    r"|[.#~]*\.env\b.*"
+    r"|[.#~]*[._](?:netrc|git-credentials|pgpass)\b.*"
+    r"|.*\.(?:pem|p12|pfx|ppk|jks|keystore)(?![a-z0-9]).*"
+    r"|[.#~]*id_(?:rsa|dsa|ecdsa|ed25519)(?![a-z0-9]).*"
+)
+_KEY_FOLDERS = frozenset({".ssh", ".gnupg", ".aws"})
+_NOT_A_KEY = (".md", ".pub", ".example", ".sample", ".template", ".tmpl", ".dist")
+
+
 def is_secret_file(path: str) -> bool:
-    """The host's secret-carrier rule: ``.mcp.json``, ``.env*``, ``*.pem``, ``id_rsa*``, ``.scout-secrets/``."""
+    """A file that holds keys: it never syncs, in either direction.
+
+    The host's secret-carrier rule (``.mcp.json``, ``.env*``, ``*.pem``, ``id_rsa*``, ``.scout-secrets/``), and this
+    computer's own wider one: a copy of such a file (``.mcp.json.bak``), other key files and folders. The host only
+    knows the first, so this is the check that counts for the rest.
+    """
     segments = fold(path).split("/")
     name = segments[-1]
-    return (
+    if (
         ".scout-secrets" in segments[:-1]
         or name == ".mcp.json"
         or name.startswith(".env")
         or name.endswith(".pem")
         or name.startswith("id_rsa")
-    )
+    ):
+        return True
+    if any(part.startswith(".scout-secrets") or part in _KEY_FOLDERS for part in segments):
+        return True
+    return _KEY_COPY.fullmatch(name) is not None and not name.endswith(_NOT_A_KEY)
 
 
 _PLAIN_ENTRY = re.compile(r"^[^*?\[\]{}!]+(/\*\*)?$")
@@ -1313,6 +1336,12 @@ def overlay_gate(policy: Policy, vault: Path) -> None:
             "so the vault's local-only paths are unknown (scoutctl kb policy warns privacy-overlay-unreadable). "
             "Fix the file, then sync",
         )
+    if ignored := ignored_protections(vault):
+        raise RepoSyncError(
+            "privacy_list_invalid",
+            f"refused: {', '.join(ignored)} in scout-config.yaml can't be used in full as written, so files it should "
+            "keep home would upload. Write it once, as a list: each entry on its own `- ` line, in quotes. Then sync",
+        )
     if SYNC_ONLY_INVALID in policy.warnings:
         raise RepoSyncError(
             "sync_only_invalid",
@@ -1947,7 +1976,16 @@ def _sync_under_lease(
     if rules.sync_only:
         result.replay_skipped[:0] = _skips_since_last_push(vault, rules, state, replayed_to)
     if result.replay_skipped:
-        result.notes.append(_replay_skipped_note(result.replay_skipped))
+        own_files = [
+            s
+            for s in result.replay_skipped
+            if _controls_execution(s["path"]) and not rules.outside_sync_only(s["path"])
+        ]
+        outside = [s for s in result.replay_skipped if s not in own_files]
+        if outside:
+            result.notes.append(_replay_skipped_note(outside))
+        if own_files:
+            result.notes.append(_own_files_note(own_files))
 
     head = _head(vault)
     replayed = {p["laptop"] for p in state.pairs if p.get("kind") in REPLAY_KINDS}
@@ -2050,7 +2088,7 @@ def _holds_replay(vault: Path, rules: LocalOnlyRules, commit: str, parent: str, 
     if found != dataclasses.replace(meta, sha=found.sha, tree=found.tree, message=_replay_message(meta, rev)):
         return False
     for ch in mirror_changes(vault, parent, rev):
-        if ch.path == POLICY_PATH or rules.refused(ch.path):
+        if ch.path == POLICY_PATH or rules.refused(ch.path) or _controls_execution(ch.path):
             continue
         ours = _blob_at(vault, commit, ch.path)
         if ours != ch.new and ours == _blob_at(vault, f"{commit}^", ch.path):
@@ -2100,11 +2138,12 @@ def _replay_awaits_push(vault: Path, state: LinkState) -> bool:
 
 
 def _outside_sync_only(vault: Path, rules: LocalOnlyRules, parent: str, rev: str) -> list[dict[str, str]]:
-    """What mirror commit ``rev`` (on ``parent``) wrote outside ``privacy.sync_only``, as ``replay_one`` reports it."""
+    """What mirror commit ``rev`` (on ``parent``) wrote that a replay skips, as ``replay_one`` reports it: files
+    outside ``privacy.sync_only`` and files that steer what a run runs."""
     return [
         {"path": ch.path, "mirror_commit": rev}
         for ch in mirror_changes(vault, parent, rev)
-        if ch.new is not None and rules.outside_sync_only(ch.path)
+        if ch.new is not None and (rules.outside_sync_only(ch.path) or _controls_execution(ch.path))
     ]
 
 
@@ -2363,6 +2402,16 @@ def _replay_skipped_note(skipped: Sequence[Mapping[str, str]]) -> str:
         f"this computer and this sync removes {them} from Agnes's current files. Each one is still in the "
         "repository's "
         "history; to keep one, copy it into the vault:\n" + _listed_files(skipped)
+    )
+
+
+def _own_files_note(skipped: Sequence[Mapping[str, str]]) -> str:
+    n = len(skipped)
+    return (
+        f"warning: {count(n, 'file')} changed in Agnes can change what Scout runs or how it is set up, so "
+        f"{agree(n, 'it was', 'they were')} not copied to this computer, and this sync puts Agnes back to what "
+        "this computer has. The Agnes version is still in the repository's history; to use it, copy it into the vault "
+        "yourself:\n" + _listed_files(skipped)
     )
 
 

@@ -223,3 +223,13 @@ def test_a_day_with_only_completed_rows_is_skipped(tmp_path: Path) -> None:
     ledger.observe(["## ✅ Recently Completed", "- [x] [#ZQDNE] **Done**"], on=_day(1))
     assert ledger.last_changed("ZQOLD") == OLD
     assert ledger.seen_through == _day(1)
+
+
+def test_archive_stale_keeps_windows_line_endings(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    _daily(vault, OLD, _doc(("## 🟡 To Do", STALE_BLOCK)), archived=True)
+    target = _daily(vault, TODAY, _doc(("## 🟡 To Do", STALE_BLOCK + FRESH_BLOCK)))
+    target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
+    assert [i.tag for i in archive_stale(data_dir=vault, date=TODAY)] == ["ZQOLD"]
+    text = target.read_bytes()
+    assert b"ZQNEW" in text and text.count(b"\n") == text.count(b"\r\n")

@@ -18,6 +18,7 @@ from scout.scripts.bootstrap import (
     install,
     write_connector_config,
 )
+from scout.scripts.bootstrap_doctor import run_doctor
 
 PLUGIN = Path(__file__).parent.parent.parent.parent
 SUITE = {
@@ -94,6 +95,29 @@ def test_config_from_vault_rejects_non_mapping_connector_inputs(tmp_path: Path, 
     (vault / "scout-config.yaml").write_text(f"connectors:\n  inputs: {inputs}\n")
     with pytest.raises(ValueError, match="'inputs' must be a mapping"):
         config_from_vault(vault, plugin_root=PLUGIN, plugin_version="0.0.0")
+
+
+@pytest.mark.parametrize("enabled", ["slack, linear", "slack", "true", "5", "[slack, 5]", "{slack: true}"])
+def test_connectors_enabled_that_is_not_a_list_of_names_is_refused(tmp_path: Path, enabled: str):
+    """Text read as a list is one connector per letter: an upgrade then switched every real connector off."""
+    vault = _installed(tmp_path).vault
+    config = vault / "scout-config.yaml"
+    data = yaml.safe_load(config.read_text())
+    data["connectors"]["enabled"] = yaml.safe_load(enabled)
+    config.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError, match="'enabled' must be a list of connector names"):
+        config_from_vault(vault, plugin_root=PLUGIN, plugin_version="0.0.0")
+    warnings = run_doctor(vault=vault, check_jobs=False).warnings
+    assert any("'enabled' must be a list of connector names" in w for w in warnings)
+
+
+@pytest.mark.parametrize("enabled", [None, "", [], ["slack"]])
+def test_connectors_enabled_blank_or_a_list_is_fine(tmp_path: Path, enabled: object):
+    vault = tmp_path / "Scout"
+    vault.mkdir()
+    (vault / "scout-config.yaml").write_text(yaml.safe_dump({"connectors": {"enabled": enabled}}))
+    cfg = config_from_vault(vault, plugin_root=PLUGIN, plugin_version="0.0.0")
+    assert cfg.enabled_connectors == set(enabled or [])
 
 
 def test_add_on_clean_vault_fast_forwards_live_snapshot_and_provenance(tmp_path: Path):

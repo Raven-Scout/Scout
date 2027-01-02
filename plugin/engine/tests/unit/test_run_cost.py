@@ -457,7 +457,7 @@ def test_a_local_models_run_is_unpriced_and_the_budget_ignores_it(env, monkeypat
 
     vault, projects = env
     monkeypatch.setenv("SCOUT_AGENT_RUNTIME", "claude-code-local")
-    monkeypatch.setenv("SCOUT_MODEL", "inkling-2-mini")
+    monkeypatch.setenv("SCOUT_MODEL", "qwen3:8b")
     sid = "11111111-1111-4111-8111-111111111111"
     _transcript(projects, vault, sid, name=NAME, cost=12.5, usage=[("msg_a", TOKENS)])
     _transcript(projects, vault, "a2", name=NAME, cost=None, usage=[("msg_b", TOKENS)])
@@ -470,6 +470,7 @@ def test_a_local_models_run_is_unpriced_and_the_budget_ignores_it(env, monkeypat
     now = STARTED + timedelta(minutes=20)
     row, _ = run_cost.record("research", name=NAME, started=STARTED, cap=20.0, exit_code=0, vault=vault, now=now)
     assert (row["budget_spent"], row["cost_kind"], row["provider"]) == (0.0, "unpriced", "local")
+    assert row["model"] == "qwen3:8b"  # a colon is how Ollama names a size
     assert row["tokens"] > 0 and sorted(row["sessions"]) == [sid, "a2"] and row["attempts"] == 2
     assert "measured_attempts" not in row and "estimated_attempts" not in row
     config = budget_check.load_config(vault / "scout-config.yaml")

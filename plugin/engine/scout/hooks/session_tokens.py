@@ -933,11 +933,12 @@ def record_run_cost(vault: Path, *, mode: str, session_id: str, cost_usd: float,
     try:
         for prior in jsonl_log.newest_first(tracker):
             if prior.get("source") == USAGE_SOURCE and prior.get("session_id") == session_id:
-                already += float(prior.get("budget_spent") or 0)
-    except (OSError, TypeError, ValueError):
+                spent = float(prior.get("budget_spent") or 0)
+                already += spent if spent > 0 else 0.0  # NaN or a negative is no amount (budget_check._spent)
+    except (OSError, OverflowError, TypeError, ValueError):
         pass
     delta = round(cost_usd - already, 6)
-    if delta <= 0:
+    if not delta > 0:  # NaN is not written either
         return 0.0
     row: dict[str, Any] = {
         "ts": _utc_ts(),

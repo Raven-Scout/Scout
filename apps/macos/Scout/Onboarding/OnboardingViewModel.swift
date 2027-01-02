@@ -161,7 +161,7 @@ final class OnboardingViewModel: ObservableObject {
         case .engine: return [.unpackEngine, .buildVenv, .registerWithClaudeCode].allSatisfy { isDone($0) }
         case .identity:
             return !identity.userName.trimmingCharacters(in: .whitespaces).isEmpty && identity.userEmail.contains("@")
-                && dailyBudgetIsValid
+                && dailyBudgetIsValid && maxBudgetIsValid
         case .connectors: return true
         case .vault: return isDone(.bootstrapVault)
         case .ready: return true
@@ -263,6 +263,12 @@ final class OnboardingViewModel: ObservableObject {
 
     var dailyBudgetIsValid: Bool {
         dailyBudget.trimmingCharacters(in: .whitespaces).isEmpty || Self.parseDailyBudget(dailyBudget) != nil
+    }
+
+    /// The engine refuses to create the Scout folder with a run limit that isn't a plain number ("5,00", "$5").
+    /// Empty is its default.
+    var maxBudgetIsValid: Bool {
+        identity.maxBudget.trimmingCharacters(in: .whitespaces).isEmpty || Self.parseDailyBudget(identity.maxBudget) != nil
     }
 
     var needsPrerequisitePolling: Bool {

@@ -36,6 +36,8 @@ from scout.kb.relate_backend import (
     reader_slot,
     vault_fingerprint,
 )
+from tests.unit.test_kb_note_properties import add_hub_projects, assert_note_property_parity
+from tests.unit.test_kb_note_properties import vault as note_vault  # noqa: F401  (a fixture)
 
 ENGINE_SCHEMA = Path(__file__).resolve().parent.parent.parent / "scout" / "kb" / "schema.yaml"
 
@@ -180,15 +182,17 @@ class _FakeConnection:
                 )
             return _FakeResult(out_nb)
 
-        if "AND ((s:Entity AND s.name IN $names) OR (s:Unresolved AND s.target IN $names))" in q:
+        if "AND ((s:Entity AND s.name IN $names) OR (s:Unresolved AND s.target IN $names) " in q:
             names = set(p["names"])
             rels_c = set(p["rels"]) if p.get("rels") is not None else None
             out_c = []
             for e in self.edges:
-                if e["props"].get("origin") != "frontmatter":
+                if e["props"].get("origin") not in params["origins"]:
                     continue
                 s_node, t_node = self.nodes[e["src"]], self.nodes[e["dst"]]
-                if "Entity" in s_node["labels"]:
+                if s_node["props"].get("note_type") is not None:
+                    src = s_node["key"]
+                elif "Entity" in s_node["labels"]:
                     src = s_node["props"].get("name")
                 elif "Unresolved" in s_node["labels"]:
                     src = s_node["props"].get("target")
@@ -197,9 +201,8 @@ class _FakeConnection:
                 if src not in names or (rels_c is not None and e["props"]["ontology_type"] not in rels_c):
                     continue
                 tpr = t_node["props"]
-                out_c.append(
-                    {"source": src, "type": e["props"]["ontology_type"], "target": tpr.get("name") or tpr.get("target")}
-                )
+                dst = t_node["key"] if tpr.get("note_type") is not None else tpr.get("name") or tpr.get("target")
+                out_c.append({"source": src, "type": e["props"]["ontology_type"], "target": dst})
             return _FakeResult(out_c)
 
         if "RETURN e.name AS name, e.entity_type AS type, e.status AS status, e._label_json AS lj" in q:
@@ -218,6 +221,24 @@ class _FakeConnection:
                     for n in picked
                 ]
             )
+
+        if "RETURN n.key AS name, n.note_type AS type, n.status AS status, n._label_json AS lj" in q:
+            picked = [self.nodes[k] for k in p["names"] if self.nodes.get(k, {}).get("props", {}).get("note_type")]
+            return _FakeResult(
+                [
+                    {
+                        "name": n["key"],
+                        "type": n["props"]["note_type"],
+                        "status": n["props"].get("status"),
+                        "lj": n["props"].get("_label_json"),
+                    }
+                    for n in picked
+                ]
+            )
+
+        if "RETURN DISTINCT r.ontology_type AS k" in q:
+            typed_edges = [e for e in self.edges if e["props"].get("origin") in ("frontmatter", "property")]
+            return _FakeResult([{"k": k} for k in sorted({e["props"]["ontology_type"] for e in typed_edges})])
 
         if "WHERE e.name IN $endpoints" in q:
             eps = set(p["endpoints"])
@@ -374,8 +395,8 @@ class _FakeConnection:
                 if keep(e) and "Note" in self.nodes[e["src"]]["labels"] and "Note" in self.nodes[e["dst"]]["labels"]
             ]
 
-        if q.startswith("MATCH (s:Note)-[r]->(t:Note) WHERE r.origin = 'frontmatter'"):
-            typed = note_edges(lambda e: e["props"].get("origin") == "frontmatter")
+        if q.startswith("MATCH (s:Note)-[r]->(t:Note) WHERE r.origin IN ['frontmatter', 'property']"):
+            typed = note_edges(lambda e: e["props"].get("origin") in ("frontmatter", "property"))
             return _FakeResult(
                 [{"src": e["src"], "dst": e["dst"], "rtype": e["props"]["ontology_type"]} for e in typed]
             )
@@ -700,6 +721,20 @@ def test_via_matches_the_files_backend_through_each_hop_query(tmp_path: Path) ->
     res = nobody.via(cases[0][0], **cases[0][1])
     assert res["members"] == [] and res["hubs"]["open_projects"] == 0
     assert nobody_driver.write_opens == 0 and nobody_driver.ro_opens == 0
+
+
+def test_via_and_the_ranked_walk_match_on_relationships_from_note_properties(
+    note_vault: Path,  # noqa: F811
+) -> None:
+    """The notes and relationships of :mod:`scout.kb.note_properties`, the same from both backends."""
+    from scout.kb.backend import FilesBackend
+
+    add_hub_projects(note_vault)
+    for reader in ("owner", "autonomous", "elsewhere"):
+        clear_frontmatter_cache()
+        files_b = FilesBackend(note_vault, reader)
+        relate_b = RelateBackend(note_vault, reader, driver=_FakeRelateDriver())
+        assert_note_property_parity(files_b, relate_b, reader)
 
 
 def test_fulltext_terms_strips_query_syntax_from_prose() -> None:

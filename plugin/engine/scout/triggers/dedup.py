@@ -26,7 +26,6 @@ fresh rather than raising (the tick must never die on dedup state).
 
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import json
 from pathlib import Path
@@ -128,6 +127,11 @@ class DedupStore:
         )
         self._save()
 
+    def can_save(self) -> bool:
+        """Whether a fire can be remembered. Asked before acting on an event: one that can't be remembered would be
+        acted on again by every tick, past the cooldown and the daily cap, which are kept in the same file."""
+        return self._save()
+
     def mark_cap_notified(self, trigger_id: str, now: dt.datetime) -> None:
         entry = self._state.setdefault(trigger_id, {})
         entry["cap_notified_date"] = self._day(now)
@@ -138,8 +142,11 @@ class DedupStore:
     def _day(self, now: dt.datetime) -> str:
         return now.astimezone(day_boundary_zone()).date().isoformat()
 
-    def _save(self) -> None:
-        """Atomic write (tmp + rename). Best-effort — never raises."""
-        with contextlib.suppress(OSError):
+    def _save(self) -> bool:
+        """Atomic write (tmp + rename), and whether it worked. Best-effort — never raises."""
+        try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             safe_write.atomic_write_text(self._path, json.dumps(self._state, indent=1))
+        except OSError:
+            return False
+        return True

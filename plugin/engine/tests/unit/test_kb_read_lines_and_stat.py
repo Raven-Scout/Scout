@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -18,7 +19,10 @@ BODY = "".join(f"line {i}\n" for i in range(1, 11))
 
 
 def kb(vault, *args: str, reader: str | None = None):
-    env = {"SCOUT_READER": reader} if reader else {}
+    env = {}
+    if reader:  # a scheduled reader's vault is SCOUT_DATA_DIR, which must be a Scout vault
+        (Path(vault) / "scout-config.yaml").write_text("user: {}\n", encoding="utf-8")
+        env = {"SCOUT_READER": reader, "SCOUT_DATA_DIR": str(vault)}
     return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=env)
 
 

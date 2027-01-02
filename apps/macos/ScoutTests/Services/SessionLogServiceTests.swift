@@ -172,18 +172,19 @@ struct SessionLogServiceTests {
         #expect(body.endedAt == nil)
     }
 
-    @Test func parseBody_readsTheRunsModel() throws {
+    @Test(arguments: ["sonnet", "qwen3:8b", "gpt_oss-20b"])
+    func parseBody_readsTheRunsModel(model: String) throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("scout-2026-04-19_13-00.log")
         try """
         === Scout run starting at Sun Apr 19 13:00:01 EDT 2026 ===
-        === model: sonnet ===
+        === model: \(model) ===
         === Scout run finished at Sun Apr 19 13:05:00 EDT 2026 (exit code: 0, duration: 299s) ===
         """.write(to: tmp, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: tmp) }
         let parsed = SessionLogService.parseFilename(tmp)!
         let body = try SessionLogService.parseBody(at: tmp, filename: parsed)
-        #expect(body.model == "sonnet")
+        #expect(body.model == model)
     }
 
     @Test func parseBody_olderLogHasNoModel() throws {

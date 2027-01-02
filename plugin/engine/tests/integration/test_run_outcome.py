@@ -193,11 +193,15 @@ def test_the_slot_is_the_dispatcher_slot_when_one_is_set(vault: Path, outcome: P
     assert (row["slot"], row["mode"]) == ("evening-consolidation", "manual")
 
 
-def test_the_row_records_the_model_the_runner_used(vault: Path, outcome: Path) -> None:
-    _record(outcome, "midday-consolidation", 0, _log(vault, ""), SCOUT_MODEL="sonnet")
+@pytest.mark.parametrize("model", ["sonnet", "qwen3:8b", "gpt_oss-20b"])
+def test_the_row_records_the_model_the_runner_used(vault: Path, outcome: Path, model: str) -> None:
+    from scout import health
+
+    _record(outcome, "midday-consolidation", 0, _log(vault, ""), SCOUT_MODEL=model)
 
     (row,) = _ledger(vault)
-    assert row["model"] == "sonnet"
+    assert row["model"] == model
+    assert health.read_outcomes(vault)[0].model == model
 
 
 def _this_run_files(vault: Path, *, sign_in: dict | None, offer: dict | None) -> None:

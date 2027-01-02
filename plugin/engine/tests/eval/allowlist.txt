@@ -22,6 +22,7 @@ example-org
 example.com
 example.org
 acme-co.slack.com
+collect.example.org
 PROJ
 OPS
 DESK
@@ -532,3 +533,13 @@ UD
 UNKNOWN
 W
 Yes
+AGENTS
+AI
+Agenda
+Always
+CLAUDE
+NOTICE
+Note
+SYSTEM
+Support
+Text

@@ -37,6 +37,14 @@ OVERLAY_PREFIX = "phases.local/"
 
 
 _RULE_KINDS = frozenset(name.removesuffix(".md") for name in BRAIN_FILES)
+# Files an agent loads by itself from the folder it works in, or a folder above it: a line in one steers every later
+# run and the owner's own sessions as much as a brain file does. Any case: some disks don't tell them apart.
+AGENT_INSTRUCTION_FILES = frozenset({"claude.md", "claude.local.md", "agents.md"})
+
+
+def is_agent_instructions(path: str) -> bool:
+    """A ``CLAUDE.md``, ``CLAUDE.local.md`` or ``AGENTS.md`` anywhere in the vault."""
+    return path.rsplit("/", 1)[-1].casefold() in AGENT_INSTRUCTION_FILES
 
 
 def is_overlay_path(path: str) -> bool:
@@ -92,11 +100,13 @@ def parse_trailers(message: str) -> dict[str, str]:
 
 def is_self_path(status: str, path: str) -> bool:
     """A path a self-change is made of, and so what undoing one restores: a brain file or ``phases.local/`` rule,
-    anything under ``scripts/`` or ``docs/wishlist/``, or either side of a rename inside ``knowledge-base/``. Never
-    session logs, the mistake audit or action items: a later run's own bookkeeping there is not part of the change."""
+    a file agents load by themselves (:func:`is_agent_instructions`), anything under ``scripts/`` or
+    ``docs/wishlist/``, or either side of a rename inside ``knowledge-base/``. Never session logs, the mistake audit
+    or action items: a later run's own bookkeeping there is not part of the change."""
     return (
         path in BRAIN_FILES
         or is_overlay_path(path)
+        or is_agent_instructions(path)
         or path.startswith(("scripts/", "docs/wishlist/"))
         or (status[:1] == "R" and path.startswith("knowledge-base/"))
     )
@@ -165,6 +175,8 @@ def classify(
         return "brain-edit"
     if any(is_overlay_path(p) and s[:1] in ("A", "M", "D", "R", "T") for s, p in paths):
         return "brain-edit"  # a local rule added, changed or dropped: what runs follow once it is applied
+    if any(is_agent_instructions(p) and s[:1] in ("A", "M", "D", "R", "T") for s, p in paths):
+        return "brain-edit"  # read at the start of every later session in the vault
     if any(p.startswith("scripts/") and s[:1] in ("A", "M") for s, p in paths):
         return "driver"
     if any(s[:1] == "R" and p.startswith("knowledge-base/") for s, p in paths):

@@ -844,6 +844,30 @@ def test_a_graph_store_with_no_exact_form_is_skipped(vault: Path, monkeypatch: p
         assert con.execute("SELECT fingerprint FROM graphs WHERE name = 'full'").fetchall() == []
 
 
+def test_one_note_of_repeated_aliases_isnt_stored_however_many_notes_there_are(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scout.kb import read as kb_read
+
+    monkeypatch.setattr(kb_read, "MAX_ENCODED", 200)
+    graph, _ = _load(vault)
+    graph.entities.update({f"Note {i}": {"name": f"Note {i}", "type": "topic"} for i in range(100)})
+
+    def stored(fingerprint: str) -> bool:
+        note_index.save_graph_snapshot(vault.resolve(), (fingerprint,), graph)
+        with sqlite3.connect(note_index.index_path(vault.resolve())) as con:
+            return con.execute("SELECT name FROM graphs WHERE fingerprint = ?", (fingerprint,)).fetchall() == [
+                ("full",)
+            ]
+
+    assert stored("ordinary notes")
+    value: list[object] = ["x", "x"]
+    for _ in range(11):  # about 8,000 values: far over one note's share, well under a hundred notes'
+        value = [value, value]
+    graph.entities["Odd"] = {"name": "Odd", "type": "topic", "x": value}
+    assert not stored("one odd note")
+
+
 def test_a_kb_root_outside_the_vault_or_a_missing_schema_still_fails_as_before(vault: Path, tmp_path: Path) -> None:
     outside = tmp_path / "outside-kb"
     outside.mkdir()

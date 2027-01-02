@@ -68,7 +68,8 @@ OWNER_DIRS = frozenset({"scripts", "hooks", ".venv", ".scout-state"})
 _ROOT_FILE = re.compile(r"[^/]+\.md|\.gitignore")
 # What a run writes in .scout-state/, by name: folders, and files with what an absent one reads as. A run writes the
 # files in place, since it can't add a file beside them (scout.id_map.IdMap.save does so when a rename is refused).
-STATE_DIRS = ("broker-queue", "drift")
+# last-assembled is what `scoutctl phases apply-local` records when a run adds a rule of its own (phases.local/).
+STATE_DIRS = ("broker-queue", "drift", "last-assembled")
 STATE_FILES: Mapping[str, str] = {
     "id-map.json": '{\n  "entries": {},\n  "schema_version": 1\n}\n',
     "lab.lock": "",
@@ -76,6 +77,8 @@ STATE_FILES: Mapping[str, str] = {
 }
 # Folders every run writes. One that is missing is created before the view starts: a run can't add it itself.
 RUN_DIRS = ("knowledge-base", "action-items", ".scout-logs", ".scout-cache")
+# Made too, for a run that adds the vault's first local rule. A link here is left alone, and is read-only to the run.
+RULE_DIR = "phases.local"
 # Protected paths inside folders a run adds files to (spec §6.2). A mount needs them to exist, so a missing one is
 # created first: "dir" and "empty" are what its reader takes for absent, and "managed" is the plugin's own copy, which
 # is what `/scout-update` would put there.
@@ -538,6 +541,7 @@ def prepare_vault(vault: Path) -> list[str]:
     from scout import safe_write
 
     want: list[tuple[str, str | None]] = [(rel, None) for rel in RUN_DIRS]  # None: a folder
+    want.append((RULE_DIR, None))
     want.append((hook_paths.AGENT_TEXT_DIR[0], None))  # made during a run, its hidden folder would show
     want += [(f".scout-state/{name}", None) for name in STATE_DIRS]
     want += [(f".scout-state/{name}", text) for name, text in STATE_FILES.items()]

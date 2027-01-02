@@ -212,7 +212,7 @@ On Linux **protection is per folder**: a folder is the run's or the owner's. Mos
 |---|---|
 | `knowledge-base/`, `action-items/`, `.scout-logs/`, `.scout-cache/`, `meetings/`, other note folders | writable, with protected folders inside (`from-agents/`) read-only |
 | the vault root | read-only; the files runs edit there (`inbox.md`, `knowledge-base.md`, the brain files) are editable in place |
-| `.scout-state/` | read-only, except what a run writes: `broker-queue/`, the drift files, and `planning-log.jsonl`, `id-map.json` and `lab.lock` in place |
+| `.scout-state/` | read-only, except what a run writes: `broker-queue/`, the drift files, `last-assembled/` (what `scoutctl phases apply-local` records), and `planning-log.jsonl`, `id-map.json` and `lab.lock` in place |
 | `scripts/`, `hooks/`, `.git/`, `.claude/`, the runners | read-only |
 
 A new top-level folder the owner makes is read-only to runs until the next launch, which lists the folders again.
@@ -222,6 +222,10 @@ opens `.scout-state/lab.lock`, and both failed in a read-only `.scout-state/` (t
 backfill-prefixes` and `lab comment`). They stay where they are, since other hosts sync `id-map.json` by its path. The
 view makes the two files writable, setup creates a missing one, and the engine saves the id map in place when its
 folder refuses a new file. More such files may exist: §10 item 3 is what finds them.
+
+**A run's own rules** (`phases.local/`, tested 2026-12-26). Setup creates a missing `phases.local/`, since a run can't
+add a folder to the root. `scoutctl phases apply-local` then folds the rules into the brain files: the engine's atomic
+write falls back to writing a root file in place when the root refuses a new file beside it (`safe_write`).
 
 **One instruction changes too.** Runs restore a file with `<file>.restore` and `mv`. That creates a file beside the
 target, so it fails for a file in the vault root (`DREAMING.md`), as `sed -i` does. Until it

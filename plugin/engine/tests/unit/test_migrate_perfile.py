@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from scout.scripts import vault_drift
 from scout.scripts.migrate_perfile import migrate_perfile, needs_migration
 
 LAST_VERIFIED_LINE = "**Last verified:** 2026-06-10 — checked the upstream docs and the API is unchanged."
@@ -218,3 +219,60 @@ def test_partially_migrated_vault_not_relegated(tmp_path: Path) -> None:
 
     assert needs_migration(vault) is False
     assert migrate_perfile(vault) == {"migrated": False}
+
+
+RICH_QUEUE = """# Research Queue
+
+Alex's own notes on how to pick topics.
+
+## Queue
+
+- [ ] 🔴 **Compare note apps** before 2026-04-30.
+  - Priya prefers plain files
+    - seen on 2026-01-02
+
+  A paragraph under the item.
+- [x] **Old question** answered.
+
+A closing thought.
+"""
+
+
+def test_originals_are_kept_whole_and_sub_bullets_move_with_their_item(tmp_path: Path, capsys) -> None:
+    """Only bullets become items; the rest of what the owner wrote would be gone wherever it was never committed."""
+    vault = tmp_path / "vault"
+    (vault / "docs").mkdir(parents=True)
+    (vault / "knowledge-base").mkdir()
+    queue = vault / "knowledge-base" / "research-queue.md"
+    queue.write_text(RICH_QUEUE, encoding="utf-8")
+    (vault / "docs" / "Wishlist.md").write_text("# Wishlist\n\nJust prose, no bullets.\n", encoding="utf-8")
+
+    assert migrate_perfile(vault, default_date="2026-06-16") == {"migrated": True, "wishlist": 0, "research": 2}
+
+    drift = vault / ".scout-state" / "drift"
+    assert (drift / "knowledge-base" / "research-queue.md.vault").read_text(encoding="utf-8") == RICH_QUEUE
+    assert "Just prose" in (drift / "docs" / "Wishlist.md.vault").read_text(encoding="utf-8")
+    item = vault / "knowledge-base" / "research-queue" / "2026-04-30-compare-note-apps.md"
+    text = item.read_text(encoding="utf-8")
+    assert "  - Priya prefers plain files\n    - seen on 2026-01-02\n\n  A paragraph under the item." in text
+    assert "Old question" not in text
+    err = capsys.readouterr().err
+    assert ".scout-state/drift/knowledge-base/research-queue.md.vault" in err
+    assert ".scout-state/drift/docs/Wishlist.md.vault" in err
+    assert {(e.path, e.status) for e in vault_drift.scan(vault)} == {
+        ("docs/Wishlist.md", "replaced"),
+        ("knowledge-base/research-queue.md", "replaced"),
+    }
+
+
+def test_a_queue_that_is_not_utf8_is_left_alone(tmp_path: Path, capsys) -> None:
+    vault = _legacy_vault(tmp_path)
+    queue = vault / "knowledge-base" / "research-queue.md"
+    before = "- [ ] **Café notes**\n".encode("latin-1")
+    queue.write_bytes(before)
+
+    assert migrate_perfile(vault) == {"migrated": False}
+
+    assert queue.read_bytes() == before
+    assert (vault / "docs" / "Wishlist.md").exists()
+    assert "UTF-8" in capsys.readouterr().err

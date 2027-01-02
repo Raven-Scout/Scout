@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from scout import doctor_items, health_groups
+from scout.errors import ConfigError
 from scout.plural import noun
 from scout.scripts.bootstrap import (
     BootstrapConfig,
@@ -183,9 +184,9 @@ def run(cfg: BootstrapConfig, *, plan: Plan | None = None, dry_run: bool = False
     FileExistsError / FileNotFoundError / LockBusyError are the entrypoints'
     pre-flight refusals (vault state, lock contention), raised before any
     stage runs, so they report ``mutated: false``; a RuntimeError, any other
-    OSError or a CrontabApplyError (Linux jobs stage) is treated as a stage
-    failing partway, so ``mutated: true``. Any other exception type propagates
-    (exit 70).
+    OSError, a CrontabApplyError (Linux jobs stage) or a ConfigError (a setting
+    that can't go into the runner scripts) is treated as a stage failing partway,
+    so ``mutated: true``. Any other exception type propagates (exit 70).
     """
     if plan is None:
         plan = detect(cfg.vault)
@@ -205,6 +206,6 @@ def run(cfg: BootstrapConfig, *, plan: Plan | None = None, dry_run: bool = False
         # Before RuntimeError/OSError: FileExistsError and FileNotFoundError
         # are OSError subclasses.
         return result_dict(action=AutoAction.REFUSED, result=None, error=str(e), **common), 2
-    except (RuntimeError, OSError, CrontabApplyError) as e:
+    except (RuntimeError, OSError, CrontabApplyError, ConfigError) as e:
         return result_dict(action=AutoAction.REFUSED, result=None, error=str(e), mutated=True, **common), 2
     return result_dict(action=plan.action, result=res, **common), res.doctor.exit_code

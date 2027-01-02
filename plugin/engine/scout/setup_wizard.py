@@ -381,6 +381,32 @@ def _float_ok(text: str, *, allow_blank: bool) -> bool:
         return False
 
 
+def _session_budget_ok(text: str) -> bool:
+    """Above 0 and written as the run scripts take it: `1e1` and `inf` are floats, but the install refuses them."""
+    from scout.scripts.bootstrap import PLAIN_NUMBER
+
+    return bool(PLAIN_NUMBER.fullmatch(text)) and float(text) > 0
+
+
+def _flag_problem(opts: SetupOptions) -> str | None:
+    """A flag the install would ignore or only fail on halfway, or None. The questions check their own answers."""
+    from scout.scripts.connector_probes import normalize_connector_keys, resolve_registry
+
+    if opts.timezone and not _valid_zone(opts.timezone):
+        return f"--timezone {opts.timezone!r} isn't an IANA zone name (e.g. Europe/Berlin)."
+    if opts.max_budget and not _session_budget_ok(opts.max_budget):
+        return f"--max-budget {opts.max_budget!r} isn't a plain amount above 0 (e.g. 5.00)."
+    known = set(resolve_registry(data_dir=opts.vault))
+    unknown = normalize_connector_keys(_split(opts.connectors or "")) - known
+    if unknown:
+        return f"--connectors: unknown {', '.join(sorted(unknown))}. Known: {', '.join(sorted(known))}."
+    return None
+
+
+def _split(text: str) -> set[str]:
+    return {part.strip() for part in text.split(",") if part.strip()}
+
+
 _CONNECTOR_HINTS = {
     DetectStatus.NEEDS_AUTH: " (sign in through /mcp in Claude Code)",
     DetectStatus.NOT_CONNECTED: " (not connected in Claude yet)",
@@ -389,7 +415,7 @@ _CONNECTOR_HINTS = {
 
 def _ask_connectors(p: Prompter, opts: SetupOptions, deps: SetupDeps, a: Answers) -> None:
     if opts.connectors is not None:
-        a.connectors = {c.strip() for c in opts.connectors.split(",") if c.strip()}
+        a.connectors = _split(opts.connectors)
     else:
         dets = deps.detect_connectors()
         a.connectors = {k for k, d in dets.items() if d.status is DetectStatus.CONNECTED}
@@ -455,7 +481,7 @@ def _gather(opts: SetupOptions, p: Prompter, deps: SetupDeps, managed_by: str) -
             p,
             "Budget per session, USD",
             "5.00",
-            lambda v: _float_ok(v, allow_blank=False),
+            _session_budget_ok,
             "Enter an amount above 0.",
         )
     )
@@ -700,6 +726,9 @@ def run_setup(opts: SetupOptions, prompter: Prompter, deps: SetupDeps) -> int:
         from scout.scripts.install_cron import NO_CRONTAB
 
         p.say(f"Can't set up Scout yet: {NO_CRONTAB}. To set up without scheduled runs, pass --no-jobs.")
+        return 2
+    if problem := _flag_problem(opts):
+        p.say(problem)
         return 2
     install_managed_by = opts.managed_by or "claude-code"
     if plan.reason == TRY_FOLDER_REASON:

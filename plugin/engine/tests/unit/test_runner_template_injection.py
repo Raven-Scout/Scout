@@ -17,6 +17,7 @@ the original string exactly and run nothing else.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import subprocess
 from pathlib import Path
@@ -156,3 +157,22 @@ def test_every_generated_script_is_covered_and_keeps_a_hostile_value_literal(tmp
         for line in r.text.splitlines():
             if "touch EXECUTED" in line and not line.lstrip().startswith("#"):
                 assert _shell_escape("x", hostile) in line, (r.file.vault_rel, line)
+
+
+@pytest.mark.parametrize("name", ["Dana's Notes", 'a "b" $HOME `id` } & {c}'])
+def test_every_script_parses_for_a_vault_path_with_special_characters(name, tmp_path):
+    vault = tmp_path / name
+    cfg = dataclasses.replace(_cfg(vault), plugin_root=PLUGIN)
+    scripts = [r for r in bootstrap.managed_renders(cfg) if r.file.vault_rel.endswith(".sh")]
+    assert len(scripts) > 10
+    for r in scripts:
+        checked = subprocess.run(["bash", "-n"], input=r.text, capture_output=True, text=True, check=False)
+        assert checked.returncode == 0, f"{r.file.vault_rel}: {checked.stderr}"
+        # Each line that takes the vault from the render, run on its own.
+        for line in re.findall(
+            r'^\[ -n "\$\w+" \] \|\| (?:SCOUT_DATA_DIR|SCOUT_DIR|VAULT|BROKER_VAULT)=.*$', r.text, re.M
+        ):
+            var = line.split(" || ", 1)[1].split("=", 1)[0]
+            script = f'{var}=""\n{line}\nprintf %s "${var}"'
+            out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout
+            assert out == str(vault), r.file.vault_rel

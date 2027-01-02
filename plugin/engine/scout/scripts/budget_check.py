@@ -16,6 +16,8 @@ unparseable rows are silently skipped (same as the bash original).
 
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -192,6 +194,21 @@ def load_config_with_source(config_path: Path) -> tuple[BudgetConfig, str]:
     return config_from_text(text)
 
 
+def unusable_settings(text: str) -> dict[str, str]:
+    """``{field: key as written}`` for each knob that is in the file with a value the gate can't use, so its default is
+    in force. For the doctor: the gate itself says nothing of a value that is no number."""
+    legacy_raw = scan_overrides(
+        text,
+        flat_keys={k: v[0] for k, v in _LEGACY_FLAT_KEYS.items()},
+        nested_keys={k: v[0] for k, v in _LEGACY_NESTED_KEYS.items()},
+    )
+    canonical_raw = scan_overrides(text, nested_keys={k: v[0] for k, v in _CANONICAL_NESTED_KEYS.items()})
+    with contextlib.redirect_stderr(io.StringIO()):  # an out-of-range value's own warning: the caller reports it
+        usable = {**_coerce(legacy_raw), **_coerce(canonical_raw)}
+    keys = {field_name: s.key for field_name, s in _SETTINGS.items()}
+    return {f: keys[f] for f in {**legacy_raw, **canonical_raw} if f not in usable}
+
+
 def config_from_text(text: str) -> tuple[BudgetConfig, str]:
     """:func:`load_config_with_source` for text already read: what the gate makes of it."""
     legacy = _coerce(
@@ -259,10 +276,13 @@ def _session_id(row: dict) -> str | None:
 
 
 def _spent(row: dict) -> float:
+    """The row's spend in dollars; 0 when it isn't an amount. NaN and a negative count as 0 too: in a sum, NaN makes
+    every comparison with the limit false and a negative hides real spend, so either would switch the limit off."""
     try:
-        return float(row.get("budget_spent", 0) or 0)
-    except (TypeError, ValueError):
+        spent = float(row.get("budget_spent", 0) or 0)
+    except (OverflowError, TypeError, ValueError):
         return 0.0
+    return spent if spent > 0 else 0.0
 
 
 @dataclass(frozen=True)

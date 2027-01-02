@@ -81,7 +81,7 @@ def own_vault(tmp_path: Path) -> Path:
 
 
 def kb(vault: Path, *args: str, reader: str | None = None, env: dict[str, str] | None = None) -> Result:
-    full_env = dict(env or {})
+    full_env = {"SCOUT_DATA_DIR": str(vault), **(env or {})}
     if reader is not None:
         full_env["SCOUT_READER"] = reader
     return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=full_env)
@@ -1053,6 +1053,20 @@ def test_a_cyclic_value_is_never_stored(own_vault: Path, alias: str, monkeypatch
     old = time.time_ns() - 86_400 * 10**9
     store.put("knowledge-base/x.md", (old, old, 1, 1), own_vault / "knowledge-base" / "x.md", None, value)
     assert "fm" not in store.files["knowledge-base/x.md"]
+
+
+def test_a_header_of_repeated_aliases_is_not_written_out(own_vault: Path) -> None:
+    """Forty short lines, each repeating the one before twice, stand for a trillion values."""
+    rows = ["a0: &a0 [x, x]", *(f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}]" for i in range(1, 40))]
+    note = own_vault / "knowledge-base" / "topics" / "misc" / "repeats.md"
+    note.write_text("\n".join(["---", "name: repeats", "type: topic", *rows, "---", ""]), encoding="utf-8")
+    _settle(own_vault)
+    for _ in range(4):  # cold, warm from the index, then with the graph stored if it can be
+        clear_frontmatter_cache()
+        assert "repeats" in kb_read.load_graph(own_vault, "owner").entities
+    data = json.loads((own_vault / ".scout-cache" / kb_read.INDEX_FILENAME).read_text(encoding="utf-8"))
+    entry = data["files"]["knowledge-base/topics/misc/repeats.md"]
+    assert "fm" not in entry and entry["label"]["visibility"] == "normal"
 
 
 def test_shared_anchor_round_trips() -> None:

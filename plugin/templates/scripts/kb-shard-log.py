@@ -9,13 +9,37 @@ Afterwards run: scoutctl kb lint --lossless-rev HEAD --lossless-path <file>
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
+import tempfile
 from collections import OrderedDict
 from pathlib import Path
 
 DATE = re.compile(r"(20\d{2})-(\d{2})-\d{2}")
 Split = tuple[list[str], "OrderedDict[str, list[str]]", list[str], dict[str, list[str]]]
+
+
+def _write_text(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` in one step, following a link to the real file. Writing in place would empty the
+    file first: stopped there, or on a full disk, everything it held is gone."""
+    real = Path(os.path.realpath(path))
+    fd, tmp = tempfile.mkstemp(prefix=f".{real.name}.", suffix=".tmp", dir=real.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        if real.exists():
+            os.chmod(tmp, real.stat().st_mode & 0o7777)
+        else:  # mkstemp makes a private file; a new shard gets the usual permissions
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, real)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def _slug(text: str, limit: int = 50) -> str:
@@ -128,7 +152,7 @@ def _write_shards(shard_dir: Path, shards: "OrderedDict[str, list[str]]", header
                     new_body.append(ln)
                     seen.add(ln)
             body = new_body
-        path.write_text("\n".join(existing + body).rstrip("\n") + "\n", encoding="utf-8")
+        _write_text(path, "\n".join(existing + body).rstrip("\n") + "\n")
     return skipped
 
 
@@ -146,7 +170,7 @@ def _reindex(index_file: Path, shard_dir: Path, pre: list[str] | None = None, re
     except ValueError:
         link_prefix = shard_dir.name  # shard_dir isn't under the index file's directory
     out = [*pre, "", "## Shards", "", *[f"- [[{link_prefix}/{n}]]" for n in names], "", *tail]
-    index_file.write_text("\n".join(out).rstrip("\n") + "\n", encoding="utf-8")
+    _write_text(index_file, "\n".join(out).rstrip("\n") + "\n")
 
 
 def _first_free_part(p: Path) -> int:
@@ -162,6 +186,18 @@ def _first_free_part(p: Path) -> int:
     while p.with_name(f"{base}-p{i:02d}.md").exists():
         i += 1
     return i
+
+
+def _first_part_to_write(p: Path, texts: list[str]) -> int:
+    """The part number to start at: that of a split of ``p`` which was stopped before it could remove ``p``, else the
+    first unused one. The parts such a split left are the last ones of the series and hold exactly the first of
+    ``texts``; writing them again under new numbers would leave every entry in them twice."""
+    free, base = _first_free_part(p), _base_stem(p)
+    for first in range(max(1, free - len(texts)), free):
+        left = [p.with_name(f"{base}-p{i:02d}.md") for i in range(first, free)]
+        if p not in left and [x.read_text(encoding="utf-8") for x in left] == texts[: len(left)]:
+            return first
+    return free
 
 
 def _base_stem(p: Path) -> str:
@@ -209,8 +245,9 @@ def split_oversized(shard_dir: Path, max_bytes: int, header_lines: int,
             size += n
         chunks.append(cur)
         base = _base_stem(p)
-        for i, c in enumerate(chunks, _first_free_part(p)):
-            p.with_name(f"{base}-p{i:02d}.md").write_text("\n".join(head + c) + "\n", encoding="utf-8")
+        first = _first_part_to_write(p, texts := ["\n".join(head + c) + "\n" for c in chunks])
+        for i, text in enumerate(texts, first):
+            _write_text(p.with_name(f"{base}-p{i:02d}.md"), text)
         p.unlink()
         orphaned.append(p.stem)
         split += 1

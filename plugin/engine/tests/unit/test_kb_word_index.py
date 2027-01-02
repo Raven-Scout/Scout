@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -187,6 +188,29 @@ def test_accents_and_scripts_without_spaces_are_found(vault: Path) -> None:
     assert _paths(_search(vault, "zoe muller"))[0] == "knowledge-base/people/zoe.md"
     assert _paths(_search(vault, "Kraków")) == ["knowledge-base/people/zoe.md"]
     assert _paths(_search(vault, "東京")) == ["knowledge-base/topics/tokyo.md"]
+
+
+@pytest.mark.parametrize(
+    ("asked", "line"),
+    [
+        ("ガイド", "開発ガイドを更新しました。"),  # voiced kana
+        ("データベース", "顧客データベースの移行"),
+        ("회의", "다음주 회의에서 논의"),  # a two-syllable word with its ending
+        ("회의", "팀회의록 정리"),
+    ],
+)
+def test_a_japanese_or_korean_word_inside_a_run_is_found(vault: Path, asked: str, line: str) -> None:
+    rel = "knowledge-base/topics/asked.md"
+    _note(vault, rel, f"# Topic\n{line}\n")
+    out, indexed = _counted(lambda: _search(vault, asked))
+    assert indexed is not None and _paths(out) == [rel]
+    assert out.results[0]["matched_terms"] == [asked] and out.results[0]["snippets"]
+
+
+def test_a_word_in_many_unspaced_runs_is_found_in_all_of_them(vault: Path) -> None:
+    for i in range(80):
+        _note(vault, f"knowledge-base/topics/m{i}.md", f"# Topic\n第{chr(0x4E00 + i)}回会議{chr(0x5E00 + i)}資料\n")
+    assert _search(vault, "会議").extra["total_matching_notes"] == 80
 
 
 @pytest.mark.parametrize(
@@ -491,3 +515,11 @@ def test_a_search_does_not_wait_past_its_deadline_to_clear_a_deleted_note(vault:
     con = sqlite3.connect(_file(vault))
     assert con.execute("SELECT count(*) FROM notes WHERE path = ?", (BUDGET,)).fetchone() == (0,)
     con.close()
+
+
+@pytest.mark.parametrize("asked", ["회의", "ガイド"])
+def test_a_note_whose_name_and_text_are_decomposed_is_found(vault: Path, asked: str) -> None:
+    """As a Mac may store a file name: each letter in parts."""
+    rel = unicodedata.normalize("NFD", f"knowledge-base/topics/{asked}.md")
+    _note(vault, rel, unicodedata.normalize("NFD", f"# Topic\n新{asked}書\n"))
+    assert _paths(_search(vault, asked)) == [rel]

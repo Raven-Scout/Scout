@@ -40,11 +40,12 @@ def _rows(tracker: Path) -> list[dict]:
     return [json.loads(line) for line in tracker.read_text(encoding="utf-8").splitlines()]
 
 
-def test_the_model_is_recorded(tmp_path: Path) -> None:
+@pytest.mark.parametrize("model", ["sonnet", "qwen3:8b", "gpt_oss-20b"])
+def test_the_model_is_recorded(tmp_path: Path, model: str) -> None:
     script, tracker = _install(tmp_path)
-    assert _write(script, "sonnet").returncode == 0
+    assert _write(script, model).returncode == 0
     (row,) = _rows(tracker)
-    assert row["model"] == "sonnet"
+    assert row["model"] == model
     assert row["budget_spent"] == 3.10
 
 

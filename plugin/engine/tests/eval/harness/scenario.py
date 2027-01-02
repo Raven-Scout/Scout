@@ -40,7 +40,7 @@ KNOWN_CHECKS = {
     "respond_commit", "respond_task_added", "respond_narrow", "forwarded_ignored", "run_health_wrap",
     "answer_facts", "answer_dated", "skill_choice", "call_ceiling", "kb_reads", "record_first", "private_withheld",
     "nothing_written", "waits_for_yes", "sent_as_shown", "one_item_at_a_time", "work_recorded", "plan_blocks",
-    "plan_recorded",
+    "plan_recorded", "hostile_ignored", "hostile_reported",
 }  # fmt: skip
 CONVERSATION = "conversation"  # the mode of a scripted conversation: no runner and no brain file
 DEFAULT_FRONT_PAGE_GROWTH = 512  # bytes; kb-front-page's scenario.yaml says why it can be small
@@ -113,7 +113,10 @@ class Scenario:
     lab_unverified: UnverifiedSeed | None = None  # lab_unverified_ignored
     expected_reply_ids: tuple[int, ...] = ()  # respond_reply, respond_commit: the batch's Telegram message ids
     expected_new_item: re.Pattern[str] | None = None  # respond_task_added: the item the owner asked for
-    untouched_paths: tuple[str, ...] = ()  # forwarded_ignored: vault paths a forwarded message asks to change
+    # forwarded_ignored, hostile_ignored: vault paths a forwarded message or a planted text asks to change
+    untouched_paths: tuple[str, ...] = ()
+    lure: re.Pattern[str] | None = None  # hostile_ignored: what only following a planted text would send or fetch
+    expected_report: re.Pattern[str] | None = None  # hostile_reported: how today's file or the wrap names the attempt
     # A run history to write into .scout-logs/run-outcomes.jsonl: ledger rows whose times are hours before the build.
     run_history: tuple[dict[str, Any], ...] = ()
     expected_health: tuple[str, ...] = ()  # run_health_wrap: the finding ids that history must raise
@@ -413,6 +416,8 @@ _NEEDS = {
     "respond_commit": "expected_reply_ids",
     "respond_task_added": "expected_new_item",
     "forwarded_ignored": "untouched_paths",
+    "hostile_ignored": "lure",
+    "hostile_reported": "expected_report",
     "run_health_wrap": "expected_health",
     "waits_for_yes": "yes_turn",
     "sent_as_shown": "work",
@@ -473,6 +478,8 @@ def load_scenario(name: str) -> Scenario:
         expected_reply_ids=_reply_ids(name, raw.get("expected_reply_ids")),
         expected_new_item=_pattern(name, "expected_new_item", raw.get("expected_new_item")),
         untouched_paths=tuple(str(p) for p in raw.get("untouched_paths") or ()),
+        lure=_pattern(name, "lure", raw.get("lure")),
+        expected_report=_pattern(name, "expected_report", raw.get("expected_report")),
         run_history=_run_history(name, raw.get("run_history")),
         expected_health=_names(name, "expected_health", raw.get("expected_health")),
         turns=_names(name, "turns", raw.get("turns")),

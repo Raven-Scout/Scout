@@ -221,9 +221,20 @@ def test_a_walk_under_the_old_policy_never_replaces_a_newer_listing(vault: Path,
     policy = load_policy(vault)
     assert cache.newest(vault, policy) is not None
     newest = cache._kept[str(vault.resolve())]
-    cache._kept[str(vault.resolve())] = newer = listing.Listing(newest.labels, newest.policy, time.time() + 3600)
-    cache._run(vault.resolve(), policy, "an-older-policy", listing._Walk())
+    cache._kept[str(vault.resolve())] = newer = listing.Listing(newest.labels, newest.policy, newest.at, walk=3)
+    cache._run(vault.resolve(), policy, "an-older-policy", listing._Walk(2))
     assert cache._kept[str(vault.resolve())] is newer
+
+
+def test_a_new_listing_replaces_the_last_one_after_the_clock_is_set_back(
+    vault: Path, cache: listing.ListingCache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = time.time
+    with monkeypatch.context() as ahead:
+        ahead.setattr(listing.time, "time", lambda: real() + 7200)
+        _search(vault, cache)
+    _note(vault, "knowledge-base/topics/new.md", "# New\na needle added since\n")
+    assert "knowledge-base/topics/new.md" in _paths(_search(vault, cache))
 
 
 def test_a_listing_past_its_age_is_waited_for_again(vault: Path, cache: listing.ListingCache, walks: Walks) -> None:

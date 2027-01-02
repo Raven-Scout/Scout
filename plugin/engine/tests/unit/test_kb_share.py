@@ -91,7 +91,7 @@ def vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def kb(vault: Path, *args: str, env: dict[str, str] | None = None) -> Any:
-    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env=env)
+    return runner.invoke(app, ["kb", *args, "--repo", str(vault)], env={"SCOUT_DATA_DIR": str(vault), **(env or {})})
 
 
 def overlay(vault: Path) -> dict[str, Any]:
@@ -1004,19 +1004,94 @@ def test_an_order_unshare_cant_narrow_is_refused(vault: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("outer", "inner", "want"),
+    ("later", "kept", "want"),
     [
         ("a/**", "a/b/**", True),
         ("a/**", "a/**", True),
         ("a/**", "a/b.md", True),
         ("a/**", "ab/**", False),
-        ("a/b.md", "a/b.md", False),
-        ("a/*/c/**", "a/b/c/**", False),
-        ("a/**", "a/*/c.md", False),
+        ("a/b.md", "a/b.md", True),
+        ("a/b.md", "a/c.md", False),
+        ("a/b/c.md", "a/b/**", True),
+        ("a/b/c/**", "a/b/", True),
+        ("a/*/c/**", "a/b/c/**", True),
+        ("**/*.md", "a/b/**", True),
+        ("a/b*/**", "a/bc/**", True),
+        ("a/b/*.md", "a/b/c.md", True),
+        ("a/x*/**", "a/b/**", False),
+        ("A/B/**", "a/b/**", True),
+        ("a/[b]/**", "a/[b]/c.md", True),
     ],
 )
-def test_covers_glob(outer: str, inner: str, want: bool) -> None:
-    assert share._covers_glob(outer, inner) is want
+def test_what_a_later_entry_may_reach(later: str, kept: str, want: bool) -> None:
+    assert share._may_reach(later, share._Entry(raw={"glob": kept}, scope="none")) is want
+
+
+def _defaults(vault: Path, *entries: tuple[str, str | list[str]]) -> None:
+    rows = "".join(f"    - {json.dumps({'glob': g, 'scope': s})}\n" for g, s in entries)
+    _privacy(vault, f"  federation: {{enabled: true}}\n  federation_defaults:\n{rows}")
+
+
+LATER_WILDCARDS = ["knowledge-base/projects/*/**", "knowledge-base/**/*.md", "**", "knowledge-base/projects/wid*/**"]
+
+
+@pytest.mark.parametrize("wildcard", LATER_WILDCARDS)
+@pytest.mark.parametrize("args", [[], ["--with", "sam@example.com"]])
+def test_unsharing_a_folder_kept_out_of_a_wildcard_share_keeps_it_out(
+    vault: Path, wildcard: str, args: list[str]
+) -> None:
+    _defaults(vault, (f"{WIDGET}/**", "none"), (wildcard, [SAM]))
+    before = (vault / "scout-config.yaml").read_text(encoding="utf-8")
+    res = kb(vault, "unshare", WIDGET, *args)
+    assert res.exit_code == 0 and "Nothing to change" in res.output
+    assert (vault / "scout-config.yaml").read_text(encoding="utf-8") == before
+    assert label(vault, PLAN)["federation_scope"] == "none"
+
+
+@pytest.mark.parametrize("wildcard", LATER_WILDCARDS)
+@pytest.mark.parametrize(("target", "glob"), [(WIDGET, f"{WIDGET}/**"), (PLAN, PLAN)])
+def test_unsharing_from_one_person_doesnt_hand_it_to_another(
+    vault: Path, wildcard: str, target: str, glob: str
+) -> None:
+    _defaults(vault, (glob, [PRIYA]), (wildcard, [SAM]))
+    res = kb(vault, "unshare", target, "--with", "priya@example.com")
+    assert res.exit_code == 0, res.output
+    assert overlay(vault)["federation_defaults"][0] == {"glob": glob, "scope": "none"}
+    assert label(vault, PLAN)["federation_scope"] == "none"
+
+
+def test_an_exclusion_stays_while_it_hides_a_narrower_share_after_it(vault: Path) -> None:
+    _defaults(vault, (f"{WIDGET}/**", "none"), (f"{WIDGET}/design/**", [PRIYA]))
+    assert kb(vault, "unshare", WIDGET, "--with", "sam@example.com").exit_code == 0
+    assert label(vault, DESIGN)["federation_scope"] == "none"
+
+
+def test_an_exclusion_goes_when_no_later_entry_reaches_it(vault: Path) -> None:
+    other = {"glob": "knowledge-base/topics/*/**", "scope": [SAM]}
+    _defaults(vault, (f"{WIDGET}/**", [PRIYA]), (other["glob"], other["scope"]))  # type: ignore[arg-type]
+    assert kb(vault, "unshare", WIDGET).exit_code == 0
+    assert overlay(vault)["federation_defaults"] == [other]
+
+
+def test_an_unshare_that_would_share_a_note_with_someone_new_is_refused(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _defaults(vault, (f"{WIDGET}/**", [PRIYA]), ("knowledge-base/projects/*/**", [SAM]))
+    before = (vault / "scout-config.yaml").read_text(encoding="utf-8")
+    monkeypatch.setattr(share, "_may_reach", lambda _glob, _entry: False)
+    res = kb(vault, "unshare", WIDGET)
+    assert res.exit_code == 1 and "someone who doesn't have it now" in res.output
+    assert (vault / "scout-config.yaml").read_text(encoding="utf-8") == before
+
+
+def test_a_folder_with_a_bracket_in_its_name_can_be_unshared(vault: Path) -> None:
+    folder = "knowledge-base/projects/[old] widget"
+    _note(vault, f"{folder}/plan.md", "name: Old plan")
+    assert kb(vault, "share", folder, "--with", "priya@example.com", "--yes").exit_code == 0
+    assert label(vault, f"{folder}/plan.md")["federation_scope"] == [PRIYA]
+    res = kb(vault, "unshare", folder)
+    assert res.exit_code == 0, res.output
+    assert label(vault, f"{folder}/plan.md")["federation_scope"] == "none"
 
 
 def test_an_exclusion_stays_while_a_later_entry_would_share_the_notes(vault: Path) -> None:

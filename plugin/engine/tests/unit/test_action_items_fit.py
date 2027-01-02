@@ -733,3 +733,13 @@ def test_doctor_skips_an_unreadable_daily_file(tmp_path: Path) -> None:
     vault = _vault(tmp_path)
     (vault / "action-items" / f"action-items-{TODAY.isoformat()}.md").mkdir()
     assert _check_action_items_size(vault=vault) == []
+
+
+def test_fit_keeps_windows_line_endings(tmp_path: Path) -> None:
+    vault = _vault(tmp_path)
+    daily = _write_daily(vault, _busy_daily())
+    daily.write_bytes(daily.read_bytes().replace(b"\n", b"\r\n"))
+    result = fit(data_dir=vault, date=TODAY, apply=True)
+    assert result is not None and result.applied
+    text = daily.read_bytes()
+    assert text.count(b"\n") == text.count(b"\r\n")

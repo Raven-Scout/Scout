@@ -740,6 +740,19 @@ def test_controls_execution_covers_case_variants_and_installed_code() -> None:
         assert not rs._controls_execution(rel), rel
 
 
+def test_the_note_on_a_kept_script_does_not_blame_sync_only(vault: Path, host: FakeHost, tmp_path: Path) -> None:
+    _commit(vault, "scripts/tool.sh", "ours\n", "tool")
+    _link(vault, host)
+    _commit_on_mirror(tmp_path, host, {"scripts/tool.sh": "theirs\n"}, "agnes edits a script")
+
+    result = rs.sync(vault, host)
+
+    note = next(n for n in result.notes if "scripts/tool.sh" in n)
+    assert "sync_only" not in note
+    assert note.startswith("warning: 1 file changed in Agnes can change what Scout runs")
+    assert _bare_git(host.bare, "show", "main:scripts/tool.sh") == "ours\n"
+
+
 def test_a_research_note_is_hidden_from_git_before_it_lands(
     vault: Path, host: FakeHost, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -857,6 +870,46 @@ def test_the_push_guard_refuses_a_mirror_commit_with_a_local_only_path(vault: Pa
 )
 def test_local_only_rules(vault: Path, rel: str, refused: bool) -> None:
     assert rs.LocalOnlyRules.build([load_policy(vault)], ()).refused(rel) is refused
+
+
+KEY_COPIES = [
+    ".mcp.json.bak", ".MCP.JSON.BAK", ".mcp.json~", ".mcp.json.swp", ".mcp copy.json", ".mcp (1).json", "#.mcp.json#",
+    "..mcp.json.a1b2.tmp", ".mcp.json 2", "..env.a1b2.tmp", ".#.env", "keys/id_ed25519", "id_ecdsa_work", ".id_rsa.swp",
+    "id_ed25519.bak", ".netrc", ".netrc~", ".git-credentials", ".claude/.credentials.json", "key.p12", "a.pem.old",
+    ".pgpass", ".ssh/config", ".scout-secrets-old/token",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("rel", KEY_COPIES)
+def test_a_copy_of_a_key_file_is_a_key_file(rel: str) -> None:
+    assert rs.is_secret_file(rel)
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "knowledge-base/topics/mcp.md", "notes on id_ed25519.md", "how server.pem works.md", ".mcp.json.example",
+        "id_ed25519.pub", "talk.key", "environment.txt", "ideas.md", "netrc.txt", ".scout-state/schedule.yaml",
+    ],
+)  # fmt: skip
+def test_a_note_about_keys_still_syncs(rel: str) -> None:
+    assert not rs.is_secret_file(rel)
+
+
+def test_a_copy_of_a_key_file_never_syncs_and_one_already_there_goes(
+    vault: Path, host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _commit(vault, ".mcp.json.bak", "stand-in key\n", "oops")
+    with monkeypatch.context() as older:  # an engine that didn't know the copy
+        older.setattr(rs, "is_secret_file", lambda rel: False)
+        _link(vault, host)
+    assert ".mcp.json.bak" in _bare_git(host.bare, "ls-tree", "-r", "--name-only", "main").split()
+    _commit(vault, "id_ed25519", "stand-in key\n", "another")
+    rs.sync(vault, host)
+    names = _bare_git(host.bare, "ls-tree", "-r", "--name-only", "main").split()
+    assert ".mcp.json.bak" not in names
+    assert "id_ed25519" not in mirror_history_paths(host.bare)
+    assert (vault / ".mcp.json.bak").exists()
 
 
 def test_host_entry_conversion() -> None:

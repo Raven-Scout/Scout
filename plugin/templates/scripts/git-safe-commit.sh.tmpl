@@ -48,7 +48,8 @@
 
 set -euo pipefail
 
-VAULT="${SCOUT_DATA_DIR:-{{SCOUT_DIR}}}"
+VAULT="${SCOUT_DATA_DIR:-}"
+[ -n "$VAULT" ] || VAULT="{{SCOUT_DIR}}"
 LOCK_WAIT_SECS="${LOCK_WAIT_SECS:-120}"
 LOCK_STALE_SECS="${LOCK_STALE_SECS:-120}"
 FLOCK_FILE=".scout-cache/commit.lock"
@@ -228,11 +229,35 @@ done
 # can't unstage anything itself. Index entries the paths had before (something
 # the owner staged) are put back as they were.
 unstage_ours() {
+  local line meta sha
   if [ "${#ADD[@]}" -gt 0 ]; then
     git reset -q -- "${ADD[@]}" >/dev/null 2>&1 || true
     if [ -n "$INDEX_BEFORE" ]; then
-      printf '%s\n' "$INDEX_BEFORE" | git update-index --index-info >/dev/null 2>&1 || true
+      # A file in an unfinished merge has several entries: drop the one `reset` made first, or git
+      # keeps it beside them and `git merge --abort` and `git fsck` fail.
+      {
+        while IFS= read -r line; do
+          meta="${line%%$'\t'*}"
+          sha="${meta#* }"
+          sha="${sha%% *}"
+          case "$meta" in *" "[123]) printf '0 %s\t%s\n' "${sha//[0-9a-f]/0}" "${line#*$'\t'}" ;; esac
+        done <<<"$INDEX_BEFORE"
+        printf '%s\n' "$INDEX_BEFORE"
+      } | git update-index --index-info >/dev/null 2>&1 || true
     fi
+  fi
+}
+
+# Stopped by a signal. bash runs this once the git call in hand is over, and that call may have been the commit
+# itself: then nothing is taken back, since the old index entries would undo the commit in the owner's next one.
+HEAD_BEFORE=""
+stopped() {
+  if [ -n "$HEAD_BEFORE" ] && head_moved; then
+    local sha
+    sha="$(our_sha)"
+    echo "scout-commit ${sha:-unresolved}"
+  else
+    unstage_ours
   fi
 }
 
@@ -240,9 +265,10 @@ INDEX_BEFORE=""
 if [ "${#ADD[@]}" -gt 0 ]; then
   INDEX_BEFORE="$(git ls-files -s -- "${ADD[@]}" 2>/dev/null || true)"
   # Stopped mid-commit (the run broker's drain stopped by its watchdog): take back what we staged first.
-  trap 'unstage_ours; exit 143' TERM INT
+  trap 'stopped; exit 143' TERM INT
   git add -- "${ADD[@]}" || {
     unstage_ours
+    echo "scout-commit none"
     die 5 "git add failed"
   }
 fi
@@ -280,6 +306,10 @@ our_sha() {
   fi
   echo "$sha"
 }
+head_moved() {
+  [ "$(reflog_count)" -gt "$BEFORE" ] ||
+    [ "$(git rev-parse -q --verify HEAD 2>/dev/null || true)" != "$HEAD_BEFORE" ]
+}
 BEFORE="$(reflog_count)"
 # The reflog alone can't say HEAD stayed put (core.logAllRefUpdates=false keeps
 # none), so a failed commit compares HEAD too: moved means a sha or unresolved.
@@ -291,8 +321,7 @@ HEAD_BEFORE="$(git rev-parse -q --verify HEAD 2>/dev/null || true)"
 GIT_REFLOG_ACTION="$NONCE" git commit -q -m "$MSG" -- "${COMMIT[@]}" || {
   # git can fail after HEAD moved (the new index couldn't be written): then a
   # commit exists, and it is still named.
-  if [ "$(reflog_count)" -gt "$BEFORE" ] ||
-    [ "$(git rev-parse -q --verify HEAD 2>/dev/null || true)" != "$HEAD_BEFORE" ]; then
+  if head_moved; then
     trap - TERM INT
     SHA="$(our_sha)"
     echo "scout-commit ${SHA:-unresolved}"

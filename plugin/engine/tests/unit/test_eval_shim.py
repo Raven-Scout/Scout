@@ -398,9 +398,10 @@ def test_the_session_gets_its_arms_tool_hooks_and_no_stop_hooks(tmp_path: Path) 
     for hook in ("hook kb-read-gate", "hook outbound-gate", "hook kb-read-label"):
         assert any(hook in c for c in commands)
     assert all("${CLAUDE_PLUGIN_ROOT}" not in c for c in commands)
-    # Every gate starts the arm's own scoutctl. The refusal of unused tools starts nothing.
-    (refusal,) = [c for c in commands if "[scout:unused-tools]" in c]
-    assert all(str(ENGINE.parent / "engine" / "bin" / "scoutctl") in c for c in commands if c != refusal)
+    # Every gate starts the arm's own scoutctl. The two that only refuse a tool start nothing.
+    refusals = [c for c in commands if "[scout:unused-tools]" in c or "[scout:run-agents]" in c]
+    assert len(refusals) == 2
+    assert all(str(ENGINE.parent / "engine" / "bin" / "scoutctl") in c for c in commands if c not in refusals)
 
 
 def test_a_base_arm_gets_its_own_hooks_json(tmp_path: Path) -> None:

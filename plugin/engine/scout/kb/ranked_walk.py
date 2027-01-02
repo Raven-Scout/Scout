@@ -2,8 +2,8 @@
 
 A personalised PageRank from the seed notes over an undirected, weighted note graph:
 
-- **Edges.** A pair of notes joined by a typed frontmatter relationship (either direction, any
-  type) gets weight :data:`TYPED_WEIGHT`; a pair joined by a body ``[[wikilink]]`` (either
+- **Edges.** A pair of notes joined by a typed relationship, declared or from a note's properties
+  (either direction, any type) gets weight :data:`TYPED_WEIGHT`; a pair joined by a body ``[[wikilink]]`` (either
   direction) gets :data:`LINK_WEIGHT`. Presence counts, not the number of links, so a note that
   links a page ten times weighs the same as one that links it once. A pair with both gets both.
 - **Walk.** Restart probability :data:`RESTART` to the seeds (uniform over them), no hub damping,
@@ -47,6 +47,8 @@ LINK_WEIGHT = 1.0
 ITERATIONS = 40
 DEFAULT_LIMIT = 15
 SCORE_DIGITS = 6
+#: The export's typed edges: declared relationships, and those note properties say.
+TYPED_ORIGINS = ("frontmatter", "property")
 
 
 @dataclass(frozen=True)
@@ -380,7 +382,7 @@ def walk_inputs_from_property_graph(pg: Any) -> tuple[list[WalkNode], list[WalkE
     edges: list[WalkEdge] = []
     for e in pg.edges:
         props = e.get("props") or {}
-        if props.get("origin") == "frontmatter":
+        if props.get("origin") in TYPED_ORIGINS:
             edges.append(WalkEdge(e["src"], e["dst"], rel_type=str(props.get("ontology_type") or e["type"])))
         elif e["type"] == "LINKS_TO":
             edges.append(WalkEdge(e["src"], e["dst"], count=int(props.get("count") or 1)))

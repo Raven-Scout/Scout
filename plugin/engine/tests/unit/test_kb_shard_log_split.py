@@ -125,3 +125,73 @@ def test_resplitting_a_part_continues_its_series(tmp_path: Path) -> None:
     assert not any("-p01-p" in n for n in names), f"double-suffixed part written: {names}"
     assert "2026-09-p03.md" in names and "2026-09-p04.md" in names, names
     assert "2026-09-p02.md" in names, "clobbered an existing part"
+
+
+# ----- stopped partway, or no space left ------------------------------------------------------------------
+
+_STOP = """
+import os, runpy, sys
+n, at = 0, int(sys.argv.pop(1))
+def hook(event, args):
+    global n
+    if event == "open" and isinstance(args[2], int) and args[2] & (os.O_WRONLY | os.O_RDWR) or event == "os.rename":
+        n += 1
+        if n == at:
+            if event == "open" and args[2] & os.O_TRUNC and os.path.isfile(args[0]):
+                os.truncate(args[0], 0)  # killed between emptying the file and writing it
+            os._exit(9)
+sys.addaudithook(hook)
+runpy.run_path(sys.argv.pop(1), run_name="__main__")
+"""
+
+
+def _notes(root: Path) -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted(root.rglob("*.md")))
+
+
+@pytest.mark.parametrize("mode", ["rows-by-month", "split-oversized"])
+def test_a_stop_at_any_write_loses_no_line_and_a_rerun_finishes(tmp_path: Path, mode: str) -> None:
+    """Every write is stopped in turn: nothing the log held is gone, and running it again leaves each line once."""
+
+    def fixture(root: Path) -> list[str]:
+        (root / "log").mkdir(parents=True)
+        if mode == "split-oversized":
+            (root / "log.md").write_text("# Log\nintro\n\n## Shards\n\n", encoding="utf-8")
+            lines = [f"entry-{i:03d}-{'x' * 80}" for i in range(120)]
+            (root / "log" / "2026-09.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return [*lines, "intro"]
+        rows = [f"| 2026-{m:02d}-{d:02d} | did {m}-{d} |" for m in (9, 10) for d in range(1, 9)]
+        (root / "log.md").write_text("\n".join(["# Log", "intro", "| Date | What |", "|---|---|", *rows, "after"]))
+        old = [f"| 2026-09-{d:02d} | older {d} |" for d in range(1, 9)]
+        (root / "log" / "2026-09.md").write_text("\n".join(["# old", *old]) + "\n", encoding="utf-8")
+        return [*rows, *old, "intro", "after"]
+
+    args = [mode, "log.md", "log", "--append", "--max-bytes", "5000"]
+    stops = 0
+    for at in range(1, 40):
+        root = tmp_path / str(at)
+        lines = fixture(root)
+        r = subprocess.run([sys.executable, "-c", _STOP, str(at), str(SCRIPT), *args], cwd=root, check=False)
+        stopped = r.returncode == 9
+        assert [ln for ln in lines if ln not in _notes(root)] == [], f"stopped at write {at}"
+        if not stopped:
+            break
+        stops += 1
+        again = subprocess.run(
+            [sys.executable, str(SCRIPT), *args], cwd=root, capture_output=True, text=True, check=False
+        )
+        assert "Traceback" not in again.stderr, again.stderr
+        text = _notes(root).splitlines()
+        assert [ln for ln in lines if text.count(ln) != 1] == [], f"rerun after a stop at write {at}"
+    assert stops >= 6
+
+
+def test_a_rewritten_log_keeps_its_link_and_permissions(tmp_path: Path) -> None:
+    index, shard_dir = _fixture(tmp_path, index_inside=False)
+    index.chmod(0o640)
+    link = tmp_path / "link.md"
+    link.symlink_to(index.name)
+    assert _run(link, shard_dir).returncode == 3
+    assert link.is_symlink() and "2026-11-p01" in index.read_text(encoding="utf-8")
+    assert index.stat().st_mode & 0o777 == 0o640
+    assert not list(tmp_path.rglob("*.tmp"))

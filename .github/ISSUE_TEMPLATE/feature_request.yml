@@ -1,0 +1,42 @@
+name: Feature request
+description: Suggest a specific change to Scout.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Still a rough idea? [Talk it through in Discussions](https://github.com/Raven-Scout/Scout/discussions/categories/ideas) first.
+        To have Scout read another tool, try `/scout-connect` in Claude Code: it works with any tool you have connected there.
+        This request is public. Leave out vault contents, personal data and credentials.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation, and what gets in the way today. A made-up example helps.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What should Scout do instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part?
+      options:
+        - Mac app
+        - scoutctl (the command line)
+        - What Scout's runs write or read
+        - Setup and updates
+        - Docs or website
+        - Not sure
+    validations:
+      required: true
+  - type: checkboxes
+    id: build
+    attributes:
+      label: Would you like to build it?
+      options:
+        - label: Yes, with some guidance on where to start.
