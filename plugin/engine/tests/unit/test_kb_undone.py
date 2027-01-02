@@ -252,3 +252,74 @@ def test_the_budget_drops_old_diffs_before_any_row() -> None:
     out = kbs.fit_budget({"undone_changes": many})["undone_changes"]
     assert 0 < len(out["changes"]) < 100 and out["truncated"] is True and out["total"] == 100
     assert kbs.fit_budget({"undone_changes": None}) == {"undone_changes": None}
+
+
+# ----- after a merge of notes, and after an import -----------------------------------------------
+
+
+def _joint(vault: Path, kind: str, files: dict[str, str | None]) -> str:  # noqa: F811
+    return save(vault, f"scout: notes\n\n{ku.JOINT_TRAILER}: {kind}", files)
+
+
+def test_a_change_undone_in_a_note_that_was_merged_is_told_of_the_note_it_went_into(vault, undo) -> None:  # noqa: F811
+    other, third = f"{KB}topics/other.md", f"{KB}topics/third.md"
+    save(vault, "work: x", {other: "# Other\n\nIts own line.\n", third: "# Third\n\nIts own.\n"})
+    made = undo(save(vault, "work: x", {A: WRONG}), reason="wrong person")
+    merged = f"# Other\n\nIts own line.\n\n## Demo\n{TEXT.removeprefix('# Demo')}"
+    _joint(vault, "merge", {A: None, other: merged})
+    (row,) = rows(vault, other)
+    assert (row["path"], row["reason"], row["commit"]) == (other, "wrong person", made[:12])
+    # taken back, then merged into another note, which is renamed
+    _joint(vault, "undo", {A: TEXT, other: "# Other\n\nIts own line.\n"})
+    _joint(vault, "merge", {A: None, third: merged.replace("Other", "Third")})
+    renamed = f"{KB}topics/last.md"
+    _joint(vault, "rename", {third: None, renamed: merged.replace("Other", "Third")})
+    assert [r["path"] for r in rows(vault)] == [renamed]
+    save(vault, "work: x", {renamed: merged.replace("Two.", "Priya owns it.")})
+    assert rows(vault) == []  # the change is back
+
+
+def test_a_change_undone_in_a_note_that_was_deleted_is_not_told(vault, undo) -> None:  # noqa: F811
+    undo(save(vault, "work: x", {A: WRONG}))
+    save(vault, "work: x", {A: None})
+    assert rows(vault) == []
+
+
+def test_an_undone_import_is_not_told_to_runs(vault, undo) -> None:  # noqa: F811
+    from scout.kb.import_notes import _sealed
+
+    undo(save(vault, "work: x", {A: WRONG}), reason="wrong person")
+    into = f"{KB}personal/imported/notes/"
+    copy = _sealed({"visibility": "private", "imported_from": "Diary.md", "import_id": "folder-1"}, "Dear diary.\n")
+    undo(save(vault, "kb import: notes", {f"{into}Diary.md": copy, f"{into}map-1a2b3c4d.png": b"\x89PNG\0"}))
+    assert [r["reason"] for r in rows(vault)] == ["wrong person"]
+
+
+def test_a_run_that_moved_or_copied_an_imported_note_is_told(vault, undo) -> None:  # noqa: F811
+    from scout.kb.import_notes import _sealed
+
+    at, to = f"{KB}personal/imported/notes/Shed.md", f"{KB}projects/Shed.md"
+    copy = _sealed({"visibility": "private", "imported_from": "Shed.md", "import_id": "folder-1"}, "A shed.\n" * 40)
+    save(vault, "kb import: notes", {at: copy})
+    undo(save(vault, "work: x", {at: None, to: copy}), reason="leave it there")
+    undo(save(vault, "work: y", {to: copy}), reason="no second one")
+    again = _sealed({"visibility": "private", "imported_from": "Shed.md", "import_id": "folder-2"}, "A shed.\n" * 40)
+    undo(save(vault, "kb import: notes", {at: None, f"{KB}personal/imported/notes/My shed.md": again}))
+    assert sorted(r["reason"] for r in rows(vault)) == ["leave it there", "no second one"]
+
+
+def test_each_joint_save_is_read_once(vault, undo, monkeypatch) -> None:  # noqa: F811
+    from scout.kb import undone
+
+    for i in range(3):
+        name = f"{KB}topics/gone-{i}.md"
+        save(vault, "work: x", {name: "# One\n"})
+        undo(save(vault, "work: y", {name: "# One\n\nMore.\n"}))
+        save(vault, "work: z", {name: None})
+    for i in range(4):
+        save(vault, f"work: {i}\n\n{undone.JOINT_TRAILER}: rename", {f"{KB}topics/other-{i}.md": f"{i}\n"})
+    asked: list[str] = []
+    real = undone._joint
+    monkeypatch.setattr(undone, "_joint", lambda v, sha: asked.append(sha) or real(v, sha))
+    assert rows(vault) == []
+    assert len(asked) == len(set(asked)) == 4

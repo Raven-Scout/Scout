@@ -15,7 +15,9 @@ itself undone (its trailer names the first undo), or the note holds every line t
 note's own date fields (:data:`_STAMPS`) don't count, as every run changes them, and a change of nothing else is never
 listed. For a rename or a merge of notes (``scoutctl kb rename``, ``kb merge``) only the notes renamed or merged are
 listed: hundreds of others may have had nothing but a link changed. A change isn't listed either once its note is
-gone. A note renamed since is followed to its new path.
+gone. A note renamed since is followed to its new path, and one merged into another to the note that took in its text.
+What an import of the owner's own notes had written is never listed: only the owner can import, so no run could make
+that change again.
 
 **Who sees it.** Runs and the owner: any other reader gets nothing. A path the reader may not see is left out, and
 each row carries the note's label, the private one of the versions before the undo, after it and now. ``reason`` is
@@ -42,6 +44,7 @@ from scout.kb.undo import (
     TRAILER,
     FileUndo,
     _file,
+    _joint,
     read_trailers,
 )
 
@@ -182,6 +185,17 @@ def _only_links(with_it: bytes, without: bytes) -> bool:
     return without_links(old) == without_links(new)
 
 
+def _imported(change: _Change, with_it: bytes, without: bytes) -> bool:
+    """Whether the change was an import's: a copy just as it writes them, or a picture it brought along."""
+    from scout.kb.import_notes import IMPORTED, _intact
+
+    kind, note = _kind(change), change.left_at.lower().endswith(".md")
+    if kind == "added":  # a copy of a copy, made elsewhere, isn't an import's
+        return change.left_at.startswith("/".join(IMPORTED) + "/") and (not note or _intact(with_it))
+    # An import that moves a copy also writes it anew; anyone else who moves one leaves it as it was.
+    return kind in ("edited", "moved") and note and with_it != without and _intact(with_it)
+
+
 def _is_back(now: bytes, with_it: bytes, without: bytes) -> bool:
     """Whether the note holds the change again: every line it added, and none it removed."""
     if now == with_it:
@@ -199,6 +213,8 @@ class _Reading:
         self.vault = vault
         self.labeller = labeller
         self._renamed: dict[str, dict[str, str]] = {}
+        self._joints: dict[str, list[str]] = {}
+        self._steps: dict[str, tuple[str | None, list[str], list[str], list[str]]] = {}
 
     def is_file(self, rel: str) -> bool:
         path = self.vault / rel
@@ -216,8 +232,45 @@ class _Reading:
                 raise Unreadable("the vault's history can't be read")
             fields = raw.split("\0")  # status, old, new; then the empty rest
             self._renamed[undo.sha] = {fields[i + 1]: fields[i + 2] for i in range(0, len(fields) - 2, 3)}
-        new = self._renamed[undo.sha].get(path)
+        new = self._renamed[undo.sha].get(path) or self._followed(undo, path)
         return new if new is not None and self.is_file(new) else None
+
+    def _followed(self, undo: _UndoCommit, path: str) -> str | None:
+        """Where the renames and merges of notes since the undo took the note at ``path``; None when one can't say."""
+        if undo.sha not in self._joints:
+            raw = _git(
+                self.vault, "log", "--reverse", "--topo-order", "--basic-regexp", f"--grep=^{JOINT_TRAILER}: ",
+                "--format=%H", f"{undo.sha}..HEAD", "--",
+            )  # fmt: skip
+            if raw is None:
+                raise Unreadable("the vault's history can't be read")
+            self._joints[undo.sha] = raw.split()
+        been = {path}
+        for sha in self._joints[undo.sha]:
+            gone, kept, added, removed = self._step(sha)
+            if gone == path:
+                if len(kept) != 1:
+                    return None
+                (path,) = kept
+                been.add(path)
+                continue
+            if len(added) == 1 and (removed == [path] or (not removed and added[0] in been)):  # a merge undone, too
+                path = added[0]
+                been.add(path)
+        return path
+
+    def _step(self, sha: str) -> tuple[str | None, list[str], list[str], list[str]]:
+        """A joint save, read once: the note that went and where to, and every path it added and removed."""
+        if sha not in self._steps:
+            joint = _joint(self.vault, sha)
+            sides = [(status[:1], paths) for status, paths in name_status(self.vault, sha) or []] if joint else []
+            self._steps[sha] = (
+                joint.gone if joint else None,
+                list(joint.kept) if joint else [],
+                [p[-1] for s, p in sides if s in "AR"],
+                [p[0] for s, p in sides if s in "DR"],
+            )
+        return self._steps[sha]
 
     def label(self, undo: _UndoCommit, change: _Change, here: str | None) -> Label:
         """The most private of the note's labels: before the undo, after it, and now (at ``here``)."""
@@ -239,7 +292,7 @@ def _standing(reading: _Reading, undo: _UndoCommit, change: _Change) -> tuple[st
     with_it, without = actions._blob(vault, change.with_it), actions._blob(vault, change.without)
     if with_it is None or without is None:
         raise Unreadable("a note's earlier version can't be read")
-    if not _says_something(change, with_it, without):
+    if not _says_something(change, with_it, without) or _imported(change, with_it, without):
         return None
     if undo.joint and kind == "edited" and _only_links(with_it, without):
         return None
