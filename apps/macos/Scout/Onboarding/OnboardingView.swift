@@ -58,6 +58,7 @@ struct OnboardingView: View {
                 : "Scout sets up everything it needs. You bring a paid Claude plan."
         case .prerequisites: return "Scout needs these on your Mac. Each one has a button if it's missing."
         case .engine: return "Installing the Scout engine."
+        case .firstLook: return "See what Scout can already find on this Mac, before you connect any tools."
         case .identity: return "Your name and email go in Scout's commit messages and notes."
         case .connectors: return "Scout reads the tools you've connected to Claude. Untick any it shouldn't read."
         case .vault: return "Creating your Scout folder and scheduling the runs."
@@ -65,14 +66,14 @@ struct OnboardingView: View {
         }
     }
 
-    /// "Step 3 of 7 · Install the engine" over the bar, so the steps have
+    /// "Step 3 of 8 · Install the engine" over the bar, so the steps have
     /// names and a count (audit #89).
     private var stepIndicator: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Step \(model.step.number) of \(OnboardingViewModel.Step.count) · \(model.step.title)")
+            Text("Step \(model.stepNumber) of \(model.steps.count) · \(model.step.title)")
                 .font(DS.font(.caption, weight: .medium)).foregroundStyle(DS.Ink.p3)
             HStack(spacing: 6) {
-                ForEach(OnboardingViewModel.Step.allCases, id: \.rawValue) { s in
+                ForEach(model.steps, id: \.rawValue) { s in
                     Capsule().fill(s.rawValue <= model.step.rawValue ? DS.Accent.fill : DS.Paper.sunk).frame(height: 4)
                         .help(s.title)
                 }
@@ -87,6 +88,7 @@ struct OnboardingView: View {
         case .welcome: welcome
         case .prerequisites: prerequisites
         case .engine: progressList([.ensureUv, .unpackEngine, .buildVenv, .registerWithClaudeCode])
+        case .firstLook: FirstLookStep(model: model)
         case .identity: identity
         case .connectors: connectors
         case .vault: vault

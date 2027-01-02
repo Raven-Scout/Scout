@@ -114,6 +114,7 @@ first.** The two have different languages, test runners, and release flows.
     | `research-review.json` | `scoutctl inbox review research … --json` | `test_research_review_contract.py` | no app reader yet |
     | `claude-auth.json` | `scoutctl auth status \| sign-in \| verify \| clear --json` (#894) | `test_claude_auth_contract.py` | `ClaudeSignIn` (`ClaudeSignInTests`) |
     | `resolve-prompt.json` | `scoutctl health resolve-prompt <kind> <key> --json` | `test_resolve_prompt_contract.py` | `ResolvePrompt.parse` (`ResolvePromptContractTests`) |
+    | `first-look.json` | `scoutctl try --json` (`scout/first_run/run.py`) | `test_first_look_contract.py` | `FirstLook.parse` (`FirstLookTests`) |
     | `run-progress.alive` | `.scout-logs/.scout-session.lock.alive` from `scoutctl progress watch` | `test_run_progress.py` | `RunProgress` (`RunProgressTests`) |
 
     Every JSON document is versioned by `schema_version`. `connector-alerts.log`

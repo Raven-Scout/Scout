@@ -9425,9 +9425,17 @@ def try_cmd(
     ),
     no_write: bool = typer.Option(False, "--no-write", help="Print the result; write no folder."),
     as_json: bool = typer.Option(False, "--json", help="Print one JSON result document on stdout, nothing else."),
+    claude_bin: str = typer.Option("", "--claude-bin", help="The claude CLI to ask. Default: the one on PATH."),
     from_installer: bool = typer.Option(False, "--from-installer", hidden=True),
+    look: Path | None = typer.Option(
+        None,
+        "--look",
+        hidden=True,
+        help="Scout.app's setup: use the `look` an earlier --dry-run --json printed; read nothing else on this Mac.",
+    ),
 ) -> None:
     """Try Scout with no connectors: read this Mac, rank what's open, write a starter Scout folder."""
+    import functools as _functools
     import io as _io
     import os as _os
 
@@ -9435,6 +9443,9 @@ def try_cmd(
     from scout.first_run import claude as _claude
     from scout.first_run.run import TryOptions, run_try
 
+    if look is not None and (not as_json or dry_run or from_installer):
+        typer.echo("--look needs --json, and takes neither --dry-run nor --from-installer.", err=True)
+        raise typer.Exit(2)
     for stream in (sys.stdout, sys.stderr):  # a terminal that can't show "·" or "✅" gets "?", not a crash
         if isinstance(stream, _io.TextIOWrapper):
             stream.reconfigure(errors="replace")
@@ -9451,7 +9462,8 @@ def try_cmd(
         no_write=no_write,
         as_json=as_json,
         from_installer=from_installer,
-        ask=_claude.ask,
+        look=look,
+        ask=_functools.partial(_claude.ask, claude_bin=claude_bin) if claude_bin else _claude.ask,
     )
     raise typer.Exit(code=run_try(opts, sys.stdout))
 
